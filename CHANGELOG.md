@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The Windows binary starts on a Windows without the Visual C++ redistributable.** `allymacb.exe` imported `VCRUNTIME140.dll` and the `api-ms-win-crt-*` libraries, and on a machine that never had the redistributable installed (a freshly built server, a domain controller) it did not start at all: exit code `0xC0000135`, no message on a console. The C runtime is now linked into the binary (`.cargo/config.toml`, `+crt-static` for the MSVC target only); it imports only libraries Windows itself ships. Linux and macOS builds are unchanged.
+
 ## v0.4.1 — 2026-11-25
 
 - **QCOW2 disk images are read**, no longer refused with "convert it first": the disks of KVM / libvirt, Proxmox, OpenStack and Nutanix AHV, versions 2 and 3, any cluster size, clusters compressed with deflate or zstd, zero clusters, extended L2 entries. An overlay, as a snapshot leaves, holds only the changes: it is read together with its backing file, the whole chain, when the backing file is in the same folder (the path it had on the hypervisor does not matter); without it the image is `E6006`. Encrypted images (AES, LUKS), images with an external data file and QCOW version 1 are `E6003` with the reason. Internal snapshots are not read: the disk is its current state.
