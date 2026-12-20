@@ -55,7 +55,8 @@ pub fn note(text: &str) -> Result<String> {
 /// A note as typed in the window: its line breaks become spaces and what is past
 /// [`NOTE_MAX`] characters is left out, so nothing typed makes the save fail.
 pub fn note_typed(text: &str) -> String {
-    let one_line: String = text.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(NOTE_MAX).collect();
+    // a line break is one space, whichever way it was written
+    let one_line: String = text.replace("\r\n", "\n").chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).take(NOTE_MAX).collect();
     one_line.trim().to_string()
 }
 

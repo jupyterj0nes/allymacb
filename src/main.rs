@@ -210,6 +210,10 @@ fn main() -> ExitCode {
     let args = Cli::parse();
     let start_time = Instant::now();
     let threads = allymacb::par::init(args.threads);
+    // A timeline written before, in the window or as tables: no evidence is read.
+    if let Some(code) = allymacb::desk::run(&args) {
+        return ExitCode::from(code);
+    }
     // One thread reads the inputs as the code always did, one after another.
     // The resident dump names files in the order the sources are read.
     allymacb::par::one_input_at_a_time(threads == 1 || args.resident.is_some());

@@ -1,6 +1,7 @@
 pub mod anomaly;
 pub mod cli;
 pub mod context;
+pub mod desk;
 pub mod hours;
 pub mod error;
 pub mod evidence;
@@ -12,3 +13,5 @@ pub mod sheet;
 pub mod stats;
 pub mod timefmt;
 pub mod timeline;
+#[cfg(feature = "ui")]
+pub mod ui;

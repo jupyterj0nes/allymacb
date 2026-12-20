@@ -113,3 +113,78 @@ Anything skipped is reported: unreadable images, corrupt archives, rejected body
 | E9001 | `ERR_CSV_EXPORT_9001` | CSV could not be created or flushed |
 | E10001 | `ERR_EVIDENCE_UNRECOGNIZED_10001` | Input is not a recognised evidence type |
 | E10002 | `ERR_EVIDENCE_NOTHING_PARSED_10002` | No source could be parsed |
+
+The window (`--ui`) and the tables of a timeline written with no window (`--filter-out`, `--mark`, `--to-agentc00pr` and the rest, [window.md](window.md)) have their own. E11xxx: a timeline that cannot be read. E12xxx: a filter that cannot be read. E13xxx: verdicts and notes. E14xxx: the hand-over with agentc00pr. E15xxx: the window itself. E16xxx: the tables written. These runs end with exit code 0 when done, 1 for a mistake in what was asked, 2 when it could not be done.
+
+| Code | Identifier | Meaning |
+|---|---|---|
+| E11001 | `ERR_TABLE_NOT_FOUND_11001` | The timeline named with `--ui-timeline` (or opened in the window) does not exist |
+| E11002 | `ERR_TABLE_UNREADABLE_11002` | The timeline exists and cannot be opened (permissions, a lock of another program) |
+| E11003 | `ERR_TABLE_IS_DIRECTORY_11003` | A folder was given where a timeline CSV goes |
+| E11004 | `ERR_TABLE_EMPTY_11004` | The file has no bytes, or no header line |
+| E11005 | `ERR_TABLE_NOT_ALLYMACB_11005` | The header has 19 columns and they are not allymacb's: the timeline of another tool |
+| E11006 | `ERR_TABLE_COLUMN_COUNT_11006` | The header does not have 19 columns |
+| E11007 | `ERR_TABLE_IS_HUNT_TABLE_11007` | The file is a `--hunt-out` findings table, given where a timeline goes (it goes in `--ui-hunt`) |
+| E11008 | `ERR_TABLE_ROW_COLUMNS_11008` | Rows without the 19 columns: skipped and counted when some rows are good, an error when none is |
+| E11009 | `ERR_TABLE_READ_FAILED_11009` | Reading failed after the file was opened (a disk or network error halfway) |
+| E11010 | `ERR_TABLE_CHANGED_ON_DISK_11010` | Another program wrote the timeline while the window had it open |
+| E11011 | `ERR_TABLE_TOO_LARGE_11011` | More rows than one table holds (4,294,967,294, or `--ui-max-rows`) |
+| E11012 | `ERR_TABLE_BINARY_11012` | The first line is not text (NUL bytes or not UTF-8): not a CSV |
+| E11013 | `ERR_TABLE_OLD_LAYOUT_11013` | A timeline written by an earlier allymacb, with other columns: write it again with this version |
+| E11014 | `ERR_TABLE_ROW_TIME_11014` | Rows whose `time_created` cannot be read: kept, counted, and left out of any time range |
+| E11015 | `ERR_HUNT_TABLE_INVALID_11015` | The file given with `--ui-hunt` is not a `--hunt-out` findings table |
+| E11016 | `ERR_TABLE_GIVEN_TWICE_11016` | The same timeline was named twice |
+| E11017 | `ERR_TABLE_NONE_GIVEN_11017` | An option that works on timelines was given without `--ui-timeline` |
+| E11018 | `ERR_TABLE_LOAD_CANCELLED_11018` | The reading of a timeline was stopped before its end (another one was opened, the window closed) |
+| E12001 | `ERR_FILTER_UNKNOWN_COLUMN_12001` | `--ui-filter` names a column the timeline does not have |
+| E12002 | `ERR_FILTER_UNTERMINATED_QUOTE_12002` | A quote of the filter is opened and never closed |
+| E12003 | `ERR_FILTER_BAD_NUMBER_12003` | A comparison (`size>`, `hunt_score>=`) with something that is not a number |
+| E12004 | `ERR_FILTER_EMPTY_VALUE_12004` | A column with nothing after its `:` or `=` |
+| E12005 | `ERR_FILTER_BAD_OPERATOR_12005` | `>` or `<` on a column that is not a number (only `size` and `hunt_score` are) |
+| E12006 | `ERR_FILTER_BAD_TIME_12006` | `--ui-from` or `--ui-to` is not a UTC time |
+| E12007 | `ERR_FILTER_TIME_ORDER_12007` | `--ui-from` is later than `--ui-to` |
+| E12008 | `ERR_FILTER_BAD_EVENT_12008` | `--ui-event` (or a line of `--ui-events-file`) names no row: every field empty, or a time that is not one |
+| E12009 | `ERR_FILTER_EVENTS_FILE_12009` | The file of `--ui-events-file` cannot be read |
+| E12010 | `ERR_FILTER_BAD_MACB_12010` | `macb:` with a letter that is not m, a, c or b |
+| E12011 | `ERR_FILTER_BAD_HUNT_12011` | `hunt=` with a word that is not a state of the hunt |
+| E12012 | `ERR_FILTER_BAD_VERDICT_12012` | `verdict=` with a word that is not a verdict |
+| E12013 | `ERR_FILTER_BAD_DELETED_12013` | `deleted=` with a word that is not yes, no or a way of being deleted |
+| E12014 | `ERR_FILTER_TOO_LONG_12014` | A filter of more than 64 terms or 4096 characters |
+| E12015 | `ERR_FILTER_TIME_COLUMN_12015` | `time_created` in `--ui-filter`: a time range goes in `--ui-from` and `--ui-to` |
+| E13001 | `ERR_MARKS_BAD_VERDICT_13001` | `--mark` with a word that is not confirmed, suspicious, benign or none |
+| E13002 | `ERR_MARKS_NOTE_TOO_LONG_13002` | A note of more than 4000 characters |
+| E13003 | `ERR_MARKS_NOTE_LINE_BREAK_13003` | A note given with `--note` has a line break: a note is one line of the CSV |
+| E13004 | `ERR_MARKS_FILE_CHANGED_13004` | The row to mark is not where it was when the timeline was read: another program wrote the file. Nothing is written |
+| E13005 | `ERR_MARKS_SAVE_FAILED_13005` | The marks could not be written (disk full, the file locked); the timeline is as it was |
+| E13006 | `ERR_MARKS_READ_ONLY_13006` | The timeline or its folder cannot be written to; the marks stay in the window |
+| E13007 | `ERR_MARKS_NO_FILTER_13007` | `--mark` or `--note` with no filter: marking every row needs `--mark-all` |
+| E13008 | `ERR_MARKS_NO_ROWS_13008` | No row passes the filters: nothing was marked |
+| E13009 | `ERR_MARKS_TOO_MANY_13009` | More rows pass the filters than `--mark-limit` allows in one go |
+| E13010 | `ERR_MARKS_NOTHING_ASKED_13010` | `--mark-all` or `--mark-limit` without `--mark` or `--note` |
+| E14001 | `ERR_AGENT_NOT_FOUND_14001` | agentc00pr is not where `AGENTC00PR_EXE` says, nor next to allymacb, nor on the PATH |
+| E14002 | `ERR_AGENT_START_FAILED_14002` | agentc00pr was found and could not be started |
+| E14003 | `ERR_AGENT_REFUSED_14003` | agentc00pr did not take the timeline; its own last line says why |
+| E14004 | `ERR_AGENT_CASE_OPEN_ELSEWHERE_14004` | The case is open in a window of agentc00pr, which is the one that saves it |
+| E14005 | `ERR_AGENT_TIMELINE_MISSING_14005` | A timeline to take to agentc00pr does not exist |
+| E14006 | `ERR_AGENT_CASE_NAME_14006` | A new case needs a name and the folder gives none (`--agentc00pr-name`) |
+| E14007 | `ERR_AGENT_TOO_MANY_ROWS_14007` | More than 2000 rows handed to agentc00pr at once |
+| E14008 | `ERR_AGENT_EVENTS_WRITE_14008` | The file that names the rows to agentc00pr could not be written in the temporary folder |
+| E14009 | `ERR_AGENT_CASES_FAILED_14009` | agentc00pr could not list its cases |
+| E14010 | `ERR_AGENT_FOLDER_IS_FILE_14010` | `--to-agentc00pr` names a file: a case is a folder |
+| E14011 | `ERR_AGENT_NO_ROWS_14011` | None of the rows named by agentc00pr (`--ui-event`) is in the timelines opened |
+| E15001 | `ERR_WINDOW_NOT_BUILT_15001` | This allymacb was built without the window (`--no-default-features`) |
+| E15002 | `ERR_WINDOW_PICTURE_NEEDS_SHOT_15002` | `--ui-renderer picture` opens no window: it needs `--ui-shot` |
+| E15003 | `ERR_WINDOW_SHOT_WRITE_15003` | The picture of `--ui-shot` could not be written |
+| E15004 | `ERR_WINDOW_BAD_RENDERER_15004` | `--ui-renderer` is not glow, software or picture |
+| E15005 | `ERR_WINDOW_OPEN_FAILED_15005` | Neither OpenGL nor the CPU renderer could open a window (no display) |
+| E15006 | `ERR_WINDOW_BAD_VIEW_15006` | `--ui-view` is not timeline, hunt or folders |
+| E15007 | `ERR_WINDOW_BAD_SHOT_SIZE_15007` | `--ui-shot-size` is not WIDTHxHEIGHT between 800x500 and 7680x4320, or `--ui-shot-scale` is not between 1 and 3 |
+| E15008 | `ERR_WINDOW_SHOT_TIMEOUT_15008` | The picture was not taken in fifteen minutes: what was opening did not end |
+| E15009 | `ERR_WINDOW_BAD_COLUMNS_15009` | `--ui-columns` names a column the timeline does not have |
+| E15010 | `ERR_WINDOW_OPTION_NEEDS_UI_15010` | An option of the window was given without `--ui` |
+| E15011 | `ERR_WINDOW_ROW_NOT_FOUND_15011` | `--ui-row` names a row the timelines do not have |
+| E15012 | `ERR_WINDOW_CONFLICT_15012` | `--ui` together with evidence to parse or with an option that works without the window |
+| E16001 | `ERR_EXPORT_WRITE_16001` | A table (`--filter-out`, `--folders-out`, `--density-out`, `--findings-out`) could not be written |
+| E16002 | `ERR_EXPORT_OVER_INPUT_16002` | An output names one of the timelines being read: it would be overwritten while read |
+| E16003 | `ERR_EXPORT_BAD_BUCKET_16003` | `--density-bucket` is not a span of time (`auto`, `90s`, `15m`, `1h`, `1d`) |
+| E16004 | `ERR_EXPORT_BAD_DEPTH_16004` | `--folders-depth` is not a number from 0 to 32 |

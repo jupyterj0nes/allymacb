@@ -137,7 +137,26 @@ Usage: allymacb [OPTIONS]
   -h, --help / -V, --version
 ```
 
+The options of the window and of the tables of a timeline (`--ui`, `--ui-timeline`, `--ui-filter`, `--filter-out`, `--mark`, `--to-agentc00pr` and the rest) are in `allymacb --help` and in [docs/window.md](docs/window.md).
+
 Exit codes: `0` everything parsed, `1` usage error, `2` nothing could be parsed (no CSV written), `3` CSV written but at least one source failed (listed on stderr). Anything skipped is reported; a short timeline is never silent.
+
+## The window
+
+```
+allymacb --ui --ui-timeline timeline.csv
+```
+
+A window on timelines written before: a strip of rows over time to see the bursts and drag a time range on them, the table of the 19 columns with fast filters (the letters of MACB, host, action, source, deleted, hunt, verdict) and the row picked in full, the records the hunt flagged one a line, and the activity of each folder in the range chosen. Your verdict and note on a row, or on many at once, are written into the CSV itself. It reads millions of rows without the window stalling, and works from the keyboard: arrows or `J`/`K`, `1` `2` `3` for the verdict, `/` for the filter.
+
+Everything it does is also an option with no window, for scripts and agents: `--filter-out` writes the rows a filter leaves, `--density-out`, `--folders-out` and `--findings-out` the three summaries, `--mark` and `--note` write verdicts and notes, `--to-agentc00pr` takes the timeline into a case of agentc00pr. `allymacb --help` explains each; [docs/window.md](docs/window.md) has every view, key, option and the filter language.
+
+```
+allymacb --ui-timeline timeline.csv --ui-from "2026-11-03 14:00" --ui-to "2026-11-03 18:00" --ui-filter "temp macb:b" --filter-out births.csv
+allymacb --ui-timeline timeline.csv --ui-filter "hunt=significant" --mark suspicious --note "to review"
+```
+
+With agentc00pr, the case workbench of the family, it goes both ways: the window hands the rows picked to agentc00pr, and agentc00pr opens the window on the rows picked there.
 
 ## Does it hold up?
 
@@ -168,6 +187,7 @@ Every number in this README was measured. The details are in [How it was checked
 | Page | What is in it |
 |---|---|
 | [Output](docs/output.md) | The 19 columns against masstin's, what each source fills, orphans, CSV escaping, stdout and stderr, exit and error codes |
+| [The window](docs/window.md) | `--ui`: the strip, the table, the hunt and the folders, verdicts and notes, every key and option, the filter language, the same from the command line, agentc00pr |
 | [Anti-forensics indicators](docs/anti-forensics.md) | The twelve rules, what else produces each one, their measured rarity, the installation window and the clean hours |
 | [Statistical hunt](docs/hunt.md) | How `--investigation-from` tests a record, the score scale, the findings table, where the numbers stop |
 | [Carving](docs/carving.md) | `FILE` and `$I30` carving and deduplication against the live `$MFT`, the ext4 journal, XFS directory slack, logs and `utmp` in free space |

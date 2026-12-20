@@ -148,6 +148,22 @@ pub fn event_of_row(t: &Table, r: &Row) -> String {
 fn norm(path: &str) -> String {
     let p = Path::new(path);
     let whole = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()) };
+    // the part that exists is compared as the system names it, whichever link it was
+    // reached through; what does not exist yet keeps its name under it
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = whole.clone();
+    let whole = loop {
+        if let Ok(real) = std::fs::canonicalize(&at) {
+            break rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        match (at.file_name().map(|n| n.to_os_string()), at.parent().map(|p| p.to_path_buf())) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                at = parent;
+            }
+            _ => break whole,
+        }
+    };
     whole.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 

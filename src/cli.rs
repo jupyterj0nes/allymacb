@@ -72,4 +72,182 @@ pub struct Cli {
     /// The output is byte for byte the same with any number
     #[arg(long = "threads", value_name = "N", default_value_t = 0)]
     pub threads: usize,
+
+    /// Open the window: timelines written before (-o), read by their bursts of activity.
+    /// A strip of rows over time to drag a time range on; the table of the 19 columns with
+    /// fast filters (host, action, the letters of macb, source, deleted, hunt, verdict) and
+    /// the detail of the row picked; the records the hunt flagged, one a line; the activity
+    /// of each folder. Your verdict and note are written into the CSV itself. Reads no
+    /// evidence: it cannot go with -f, -d or -u. Every key and view: docs/window.md
+    #[arg(long = "ui", help_heading = "Window")]
+    pub ui: bool,
+
+    /// A timeline allymacb wrote (-o), to open in the window or to work on with the table
+    /// options below. Repeat it for several: their rows are read as one table, in time
+    /// order. The same file twice is refused
+    #[arg(long = "ui-timeline", value_name = "CSV", help_heading = "Window")]
+    pub ui_timeline: Vec<PathBuf>,
+
+    /// The hunt's own table (--hunt-out) of the timeline: gives each finding its rank, p, q
+    /// and signature in the Hunt view and in --findings-out. Without it, the file beside the
+    /// first timeline named `<name>.hunt.csv` is read when it is there
+    #[arg(long = "ui-hunt", value_name = "CSV", help_heading = "Window")]
+    pub ui_hunt: Option<PathBuf>,
+
+    /// The view the window opens on: timeline (every row, the default), hunt (the records
+    /// the hunt flagged) or folders (activity per folder)
+    #[arg(long = "ui-view", value_name = "VIEW", help_heading = "Window")]
+    pub ui_view: Option<String>,
+
+    /// Only rows from this time on, UTC: "YYYY-MM-DD", "YYYY-MM-DD HH:MM[:SS]" or RFC 3339.
+    /// Rows with no readable time are left out of any range. Window and table options
+    #[arg(long = "ui-from", value_name = "TIME", help_heading = "Window")]
+    pub ui_from: Option<String>,
+
+    /// Only rows up to this time, itself included, UTC. A day alone ends at its last second
+    #[arg(long = "ui-to", value_name = "TIME", help_heading = "Window")]
+    pub ui_to: Option<String>,
+
+    /// Narrow the rows; the same text the filter box of the window takes. A bare word is
+    /// looked for in the path. `column:text` contains (any case), `column=text` is,
+    /// `column!=text` is not, `-term` leaves rows out, `a|b` either, quotes keep spaces.
+    /// `size>10k`, `hunt_score>=50` compare; `macb:mb` rows with m or b; `hunt=flagged`;
+    /// `deleted=yes|no`; `verdict=marked|unmarked|confirmed|suspicious|benign`; `=none` an
+    /// empty cell. Columns: the 19 of the CSV, and path, macb, score, why, note. Terms of
+    /// one filter and repeated filters are all asked (AND).
+    /// Example: --ui-filter "temp .exe -path:\"Program Files\" macb:b size>1m"
+    #[arg(long = "ui-filter", allow_hyphen_values = true, value_name = "FILTER", help_heading = "Window")]
+    pub ui_filter: Vec<String>,
+
+    /// Only this row, named as agentc00pr names rows: TIME,UID,VOLUME,HOST,ACTION,FILE_NAME
+    /// in CSV quoting, an empty field asking nothing. Repeatable: the rows of any of them.
+    /// It is how agentc00pr opens this window on the rows picked there
+    #[arg(long = "ui-event", allow_hyphen_values = true, value_name = "ROW", help_heading = "Window")]
+    pub ui_event: Vec<String>,
+
+    /// A file of rows as --ui-event takes them, one a line (empty lines and lines starting
+    /// with # are skipped). What agentc00pr passes when the rows are many
+    #[arg(long = "ui-events-file", value_name = "FILE", help_heading = "Window")]
+    pub ui_events_file: Option<PathBuf>,
+
+    /// Open with this row picked and its detail shown: its place among the rows the
+    /// filters leave, counted from 1 in the order shown. Needs --ui
+    #[arg(long = "ui-row", value_name = "N", help_heading = "Window")]
+    pub ui_row: Option<u64>,
+
+    /// The columns of the table: `default` (time_created, host, action, type, source, size,
+    /// deleted, file_name, hunt, hunt_score, verdict, notes), `all` (the 19), or names
+    /// between commas. Shown in the order of the CSV whatever the order given. Needs --ui
+    #[arg(long = "ui-columns", value_name = "LIST", help_heading = "Window")]
+    pub ui_columns: Option<String>,
+
+    /// Show the newest row first; the oldest is first otherwise. Needs --ui
+    #[arg(long = "ui-newest-first", help_heading = "Window")]
+    pub ui_newest_first: bool,
+
+    /// Open on the dialog that takes the timeline to a case of agentc00pr. Needs --ui.
+    /// Without a window: --to-agentc00pr
+    #[arg(long = "ui-agentc00pr", help_heading = "Window")]
+    pub ui_agentc00pr: bool,
+
+    /// Open on the list of keys. Needs --ui
+    #[arg(long = "ui-keys", help_heading = "Window")]
+    pub ui_keys: bool,
+
+    /// What draws the window: glow (OpenGL), software (the CPU, for a VM or a remote
+    /// desktop without a GPU) or picture (no window at all: frames drawn in memory, for
+    /// --ui-shot on a host with no screen). Chosen by itself when not given. Needs --ui
+    #[arg(long = "ui-renderer", value_name = "NAME", help_heading = "Window")]
+    pub ui_renderer: Option<String>,
+
+    /// Write a picture (PNG) of the window once what it opens with has opened, and close
+    /// it. For documentation and tests. Needs --ui
+    #[arg(long = "ui-shot", value_name = "PNG", help_heading = "Window")]
+    pub ui_shot: Option<PathBuf>,
+
+    /// Seconds to wait, once everything has opened, before the picture is taken (0.4)
+    #[arg(long = "ui-shot-after", value_name = "SECONDS", help_heading = "Window")]
+    pub ui_shot_after: Option<f64>,
+
+    /// Pixels for each point of the picture, 1 to 3 (1). 2 is a 4K picture of a 1920x1080 window
+    #[arg(long = "ui-shot-scale", value_name = "N", help_heading = "Window")]
+    pub ui_shot_scale: Option<f32>,
+
+    /// The size of the window in the picture, WIDTHxHEIGHT in points, 800x500 to
+    /// 7680x4320 (1500x940)
+    #[arg(long = "ui-shot-size", value_name = "WxH", help_heading = "Window")]
+    pub ui_shot_size: Option<String>,
+
+    /// Refuse a table of more rows than this instead of reading it (4,294,967,294, what
+    /// a table can hold). Each row takes about 110 bytes of memory plus its path
+    #[arg(long = "ui-max-rows", value_name = "N", help_heading = "Window")]
+    pub ui_max_rows: Option<u64>,
+
+    /// Write the rows of --ui-timeline that pass --ui-from, --ui-to, --ui-filter and
+    /// --ui-event to this CSV, byte for byte as the timeline has them, with the 19-column
+    /// header, in time order; `-` writes to standard output. What the window shows, with no
+    /// window. Must not be one of the timelines read
+    #[arg(long = "filter-out", value_name = "CSV", help_heading = "Tables of a timeline (no window)")]
+    pub filter_out: Option<PathBuf>,
+
+    /// Write the rows that pass the filters counted over time (the strip of the window) to
+    /// this CSV: bucket_start, rows, m, a, c, b, deleted, flagged; `-` for standard output
+    #[arg(long = "density-out", value_name = "CSV", help_heading = "Tables of a timeline (no window)")]
+    pub density_out: Option<PathBuf>,
+
+    /// The length of each bucket of --density-out: a number and s, m, h or d (10m, 1h, 1d),
+    /// or auto (the default: about 240 buckets over the rows)
+    #[arg(long = "density-bucket", value_name = "LENGTH", help_heading = "Tables of a timeline (no window)")]
+    pub density_bucket: Option<String>,
+
+    /// Write the activity of each folder among the rows that pass the filters (the Folders
+    /// view) to this CSV: host, folder, rows, m, a, c, b, deleted, flagged, first, last;
+    /// most rows first; `-` for standard output
+    #[arg(long = "folders-out", value_name = "CSV", help_heading = "Tables of a timeline (no window)")]
+    pub folders_out: Option<PathBuf>,
+
+    /// Sum every folder into its ancestor this many levels under the root, 0 to 32
+    /// (C:\Users\alice is 2). 0, the default: each folder on its own. With --ui, the depth
+    /// the Folders view opens at
+    #[arg(long = "folders-depth", value_name = "N", help_heading = "Tables of a timeline (no window)")]
+    pub folders_depth: Option<String>,
+
+    /// Write the records the hunt flagged among the rows that pass the filters (the Hunt
+    /// view), one a line, strongest first, to this CSV; `-` for standard output. With
+    /// --ui-hunt each carries its rank, p, q and signature
+    #[arg(long = "findings-out", value_name = "CSV", help_heading = "Tables of a timeline (no window)")]
+    pub findings_out: Option<PathBuf>,
+
+    /// Write this verdict on the rows of --ui-timeline that pass the filters: confirmed,
+    /// suspicious, benign, or none to take it off. Written into the timeline itself, in
+    /// its verdict column, through a temporary file beside it, the rest untouched. Refused
+    /// without a filter unless --mark-all is given
+    #[arg(long = "mark", value_name = "VERDICT", help_heading = "Tables of a timeline (no window)")]
+    pub mark: Option<String>,
+
+    /// Write this note on the rows that pass the filters (the notes column); an empty text
+    /// takes the note off. One line, 4000 characters at most. Goes with or without --mark
+    #[arg(long = "note", allow_hyphen_values = true, value_name = "TEXT", help_heading = "Tables of a timeline (no window)")]
+    pub note: Option<String>,
+
+    /// Let --mark and --note write on every row when no filter is given
+    #[arg(long = "mark-all", help_heading = "Tables of a timeline (no window)")]
+    pub mark_all: bool,
+
+    /// The most rows --mark and --note may write on (100000): more is refused and nothing
+    /// is written, so a filter wider than meant does not mark a whole timeline
+    #[arg(long = "mark-limit", value_name = "N", help_heading = "Tables of a timeline (no window)")]
+    pub mark_limit: Option<u64>,
+
+    /// Take the timelines of --ui-timeline into a case of agentc00pr, the case workbench of
+    /// the family, and open its window on it, with no window of allymacb. FOLDER is a case
+    /// (a folder with case.json) or a folder a new case is made in. agentc00pr is found
+    /// through AGENTC00PR_EXE, beside allymacb, or on the PATH
+    #[arg(long = "to-agentc00pr", value_name = "FOLDER", help_heading = "Tables of a timeline (no window)")]
+    pub to_agentc00pr: Option<PathBuf>,
+
+    /// The name of the case --to-agentc00pr makes when FOLDER is not one yet (the name of
+    /// the folder otherwise)
+    #[arg(long = "agentc00pr-name", value_name = "NAME", help_heading = "Tables of a timeline (no window)")]
+    pub agentc00pr_name: Option<String>,
 }

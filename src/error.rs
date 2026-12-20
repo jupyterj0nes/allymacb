@@ -271,7 +271,7 @@ pub const TABLE_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::TableNoneGiven, "An option that works on timelines was given without `--ui-timeline`"),
     (ErrorCode::TableLoadCancelled, "The reading of a timeline was stopped before its end (another one was opened, the window closed)"),
     (ErrorCode::FilterUnknownColumn, "`--ui-filter` names a column the timeline does not have"),
-    (ErrorCode::FilterUnterminatedQuote, "A `\"` of the filter is never closed"),
+    (ErrorCode::FilterUnterminatedQuote, "A quote of the filter is opened and never closed"),
     (ErrorCode::FilterBadNumber, "A comparison (`size>`, `hunt_score>=`) with something that is not a number"),
     (ErrorCode::FilterEmptyValue, "A column with nothing after its `:` or `=`"),
     (ErrorCode::FilterBadOperator, "`>` or `<` on a column that is not a number (only `size` and `hunt_score` are)"),
