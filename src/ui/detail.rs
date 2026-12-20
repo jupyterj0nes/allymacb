@@ -129,14 +129,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
                     field(ui, "time_created", &t.cell(row, Col::Time), actions);
                     ui.label(egui::RichText::new("This time could not be read: the row is outside any time range.").color(theme::BROOM));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
-                    ui.add_sized(vec2(78.0, 16.0), egui::Label::new(egui::RichText::new("type").font(theme::sans(11.0)).color(theme::FAINT)).halign(egui::Align::Min));
-                    for (k, (letter, what)) in LETTERS.iter().enumerate() {
-                        if r.macb & (1 << k) != 0 {
-                            ui.label(egui::RichText::new(format!("{letter}  {what}")).font(theme::sans(12.0)).color(theme::MACB[k]));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add_sized(vec2(78.0, 16.0), egui::Label::new(egui::RichText::new("type").font(theme::sans(11.0)).color(theme::FAINT)).selectable(false).halign(egui::Align::Min));
+                    // each letter the row has on a line of its own, with what it says
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (k, (letter, what)) in LETTERS.iter().enumerate() {
+                            if r.macb & (1 << k) != 0 {
+                                ui.add(egui::Label::new(egui::RichText::new(format!("{letter}  {what}")).font(theme::sans(12.0)).color(theme::MACB[k])).wrap());
+                            }
                         }
-                    }
+                    });
                 });
                 let action = t.sym_text(&r, Col::Action);
                 field(ui, "action", action, actions);
