@@ -21,6 +21,10 @@ struct Win {
     /// What the frames asked to be put on the clipboard.
     copied: Vec<String>,
     dropped: Vec<PathBuf>,
+    /// Whether the window has the keyboard, as the windowing says it.
+    focused: bool,
+    /// When the last frame asked for the next one: `None` when it asked for none.
+    repaint: Option<std::time::Duration>,
 }
 
 /// A file dropped on the window, as the windowing would hand it over.
@@ -45,7 +49,7 @@ impl Win {
     fn sized(start: StartOptions, size: egui::Vec2) -> Win {
         let ctx = egui::Context::default();
         let app = App::new(&ctx, "nothing".to_string(), start);
-        let mut w = Win { ctx, app, time: 1.0, size, mods: Modifiers::default(), mods_sent: Modifiers::default(), events: Vec::new(), copied: Vec::new(), dropped: Vec::new() };
+        let mut w = Win { ctx, app, time: 1.0, size, mods: Modifiers::default(), mods_sent: Modifiers::default(), events: Vec::new(), copied: Vec::new(), dropped: Vec::new(), focused: true, repaint: None };
         w.settle();
         w
     }
@@ -65,12 +69,15 @@ impl Win {
             events.insert(0, egui::Event::ModifiersChanged(self.mods));
             self.mods_sent = self.mods;
         }
-        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: self.focused, ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(self.focused);
         input.dropped_files = std::mem::take(&mut self.dropped).into_iter().map(|p| std::sync::Arc::new(Dropped(p)) as egui::DroppedFileHandle).collect();
         self.time += 0.05;
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear();
+        // (egui says "never" with the longest time there is)
+        self.repaint = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).filter(|d| *d < std::time::Duration::from_secs(3600 * 24 * 365));
         for c in out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = c {
                 self.copied.push(text);
@@ -1654,22 +1661,90 @@ fn the_bar_at_the_side_follows_the_rows_and_the_rows_follow_it() {
 
 #[test]
 fn the_columns_fill_the_table_and_the_path_takes_the_room_left() {
-    let (edges, total) = grid::layout(&DEFAULT_COLUMNS, 1600.0);
-    assert_eq!(edges.len(), 12);
-    assert!((total - 1600.0).abs() < 0.5);
-    let path = DEFAULT_COLUMNS.iter().position(|c| *c == Col::FileName).unwrap();
-    assert!(edges[path].1 > 400.0, "{:?}", edges[path]);
-    for w in edges.windows(2) {
-        assert!((w[0].0 + w[0].1 - w[1].0).abs() < 0.01, "one column ends where the next starts");
+    let none = std::collections::BTreeMap::new();
+    for fit in [false, true] {
+        let l = grid::layout(&DEFAULT_COLUMNS, 1600.0, &none, fit);
+        let (edges, total) = (l.edges, l.total);
+        assert_eq!(edges.len(), 12);
+        assert!(l.gave_way.is_empty() && l.cols == DEFAULT_COLUMNS);
+        assert!((total - 1600.0).abs() < 0.5);
+        let path = DEFAULT_COLUMNS.iter().position(|c| *c == Col::FileName).unwrap();
+        assert!(edges[path].1 > 400.0, "{:?}", edges[path]);
+        for w in edges.windows(2) {
+            assert!((w[0].0 + w[0].1 - w[1].0).abs() < 0.01, "one column ends where the next starts");
+        }
+        // without the path, the last column takes the room
+        let l = grid::layout(&[Col::Time, Col::Size], 1000.0, &none, fit);
+        assert!((l.total - 1000.0).abs() < 0.5 && l.edges[1].1 > 700.0);
+        assert!(grid::layout(&[], 500.0, &none, fit).edges.is_empty());
     }
-    // too many for the room: they keep their widths and the table moves sideways
-    let (edges, total) = grid::layout(&Col::ALL, 900.0);
-    assert!(total > 900.0);
-    assert!(edges.iter().all(|e| e.1 >= 48.0));
-    // without the path, the last column takes the room
-    let (edges, total) = grid::layout(&[Col::Time, Col::Size], 1000.0);
-    assert!((total - 1000.0).abs() < 0.5 && edges[1].1 > 700.0);
-    assert!(grid::layout(&[], 500.0).0.is_empty());
+    // too many for the room, and not asked to fit: they keep their widths and the table moves sideways
+    let l = grid::layout(&Col::ALL, 900.0, &none, false);
+    assert!(l.total > 900.0 && l.gave_way.is_empty() && l.cols.len() == 19);
+    assert!(l.edges.iter().all(|e| e.1 >= 48.0));
+}
+
+#[test]
+fn in_a_narrow_table_the_columns_give_way_and_the_time_and_the_path_stay_readable() {
+    let none = std::collections::BTreeMap::new();
+    let width_of = |l: &grid::Laid, c: Col| l.cols.iter().position(|x| *x == c).map(|i| l.edges[i].1);
+    // 1280 points wide with the detail open leaves the table about 880
+    let l = grid::layout(&DEFAULT_COLUMNS, 880.0, &none, true);
+    assert!((l.total - 880.0).abs() < 0.5, "no sideways move: {}", l.total);
+    assert!(width_of(&l, Col::FileName).unwrap() >= 319.5, "the path keeps room to be read: {:?}", width_of(&l, Col::FileName));
+    assert!(width_of(&l, Col::Time).unwrap() >= 179.5, "the time is whole");
+    for c in [Col::Time, Col::FileName, Col::Type, Col::Hunt, Col::Verdict] {
+        assert!(l.cols.contains(&c), "{c:?} stays: {:?}", l.cols);
+    }
+    assert!(!l.gave_way.is_empty() && l.gave_way.iter().all(|c| !l.cols.contains(c)));
+    assert_eq!(l.cols.len() + l.gave_way.len(), 12, "every column is in the table or said to have given way");
+    // the ones that left are the ones that matter least
+    let least_kept = l.cols.iter().map(|c| grid::priority(*c)).min().unwrap();
+    assert!(l.gave_way.iter().all(|c| grid::priority(*c) < least_kept), "{:?} left, {:?} stayed", l.gave_way, l.cols);
+    // the order of the columns is the one chosen, whatever left
+    let order: Vec<Col> = DEFAULT_COLUMNS.iter().copied().filter(|c| l.cols.contains(c)).collect();
+    assert_eq!(l.cols, order);
+    // a little less room: narrower columns first, nobody leaves
+    let wide = grid::layout(&DEFAULT_COLUMNS, 1250.0, &none, true);
+    assert!(wide.gave_way.is_empty() && (wide.total - 1250.0).abs() < 0.5, "{:?}", wide);
+    assert!(width_of(&wide, Col::Deleted).unwrap() < 96.0, "narrower than its usual width");
+    // more room brings them back one by one, and never takes one that was there
+    let mut before = 0;
+    for room in (500..1700).step_by(20) {
+        let l = grid::layout(&DEFAULT_COLUMNS, room as f32, &none, true);
+        assert!(l.cols.len() >= before, "at {room}: {} columns after {before}", l.cols.len());
+        before = l.cols.len();
+        if room >= 440 {
+            assert!(l.total <= room as f32 + 0.5, "at {room}: {}", l.total);
+        }
+    }
+    assert_eq!(before, 12);
+    // every column of the file in a small window: the table still does not move sideways
+    let l = grid::layout(&Col::ALL, 900.0, &none, true);
+    assert!((l.total - 900.0).abs() < 0.5 && l.cols.contains(&Col::Time) && l.cols.contains(&Col::FileName), "{l:?}");
+    // a room too small even for the time and the path: they stay, and the table moves
+    let l = grid::layout(&DEFAULT_COLUMNS, 300.0, &none, true);
+    assert_eq!(l.cols, vec![Col::Time, Col::FileName]);
+    assert!(l.total > 300.0);
+}
+
+#[test]
+fn a_column_sized_by_hand_keeps_its_width_and_never_gives_way() {
+    let hand: std::collections::BTreeMap<Col, f32> = [(Col::Source, 140.0), (Col::FileName, 300.0)].into_iter().collect();
+    let l = grid::layout(&DEFAULT_COLUMNS, 880.0, &hand, true);
+    let width_of = |c: Col| l.cols.iter().position(|x| *x == c).map(|i| l.edges[i].1);
+    assert_eq!(width_of(Col::Source), Some(140.0), "the lowest priority of them all, and it stays: it was sized by hand");
+    assert_eq!(width_of(Col::FileName), Some(300.0));
+    assert!(l.total <= 880.5);
+    // with room to spare, what is left over goes to a column that is not sized by hand
+    let l = grid::layout(&DEFAULT_COLUMNS, 1800.0, &hand, true);
+    let width_of = |c: Col| l.cols.iter().position(|x| *x == c).map(|i| l.edges[i].1);
+    assert_eq!(width_of(Col::FileName), Some(300.0));
+    assert!((l.total - 1800.0).abs() < 0.5);
+    // a width out of bounds is brought within them
+    let hand: std::collections::BTreeMap<Col, f32> = [(Col::Size, 5.0)].into_iter().collect();
+    let l = grid::layout(&[Col::Time, Col::Size, Col::FileName], 1000.0, &hand, false);
+    assert_eq!(l.edges[1].1, grid::NARROWEST);
 }
 
 #[test]
@@ -1770,5 +1845,776 @@ fn the_keys_listed_in_the_dialog_are_the_keys_documented() {
     for (key, what) in dialogs::KEYS {
         let words: Vec<&str> = what.split(['(', ';', '.']).next().unwrap().split_whitespace().take(3).collect();
         assert!(doc.contains(&words.join(" ")), "docs/window.md does not say what `{key}` does: {what}");
+    }
+}
+
+// ------------------------------------------------------------------ what is remembered
+
+/// The names of the files of a folder, in order.
+fn names(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    v.sort();
+    v
+}
+
+fn json_in(p: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// A window on a timeline already written, as a second run of the program opens it.
+fn again(p: &Path) -> Win {
+    Win::open(StartOptions { timelines: vec![p.to_path_buf()], ..Default::default() })
+}
+
+#[test]
+fn a_window_opened_and_closed_with_nothing_changed_writes_nothing() {
+    let (mut w, p) = Win::on("state_nothing", 60);
+    let d = p.parent().unwrap().to_path_buf();
+    let before = std::fs::read(&p).unwrap();
+    for _ in 0..20 {
+        w.frame();
+    }
+    // looking is not changing: moving in the table, opening the list of keys, a tip
+    w.key(Key::Questionmark);
+    w.key(Key::Escape);
+    drop(w);
+    assert_eq!(names(&d), ["timeline.csv"], "the CSV and nothing else");
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+    // and again over a file that is there: not a byte of it changes
+    crate::sheet::statefile::set(&p, "theirs", serde_json::json!([1])).unwrap();
+    let kept = std::fs::read(d.join("timeline.allymacb")).unwrap();
+    let mut w = again(&p);
+    for _ in 0..10 {
+        w.frame();
+    }
+    drop(w);
+    assert_eq!(std::fs::read(d.join("timeline.allymacb")).unwrap(), kept);
+    assert_eq!(names(&d), ["timeline.allymacb", "timeline.csv"]);
+}
+
+#[test]
+fn a_whole_session_leaves_the_csv_and_one_file_and_the_next_window_opens_as_it_was_left() {
+    let (mut w, p) = Win::on("state_session", 120);
+    let d = p.parent().unwrap().to_path_buf();
+    // open, filter, pick a row, mark it, change the view of things, close
+    w.app.expr = "temp .exe".to_string();
+    w.app.quick.macb = 1 | 8;
+    w.app.quick.hosts.insert("WS01".to_string());
+    w.app.refilter();
+    w.settle();
+    let shown = w.app.shown_len();
+    assert!(shown > 0 && shown < 120);
+    w.app.do_action(Action::Range(Some(crate::sheet::filter::parse_time("2026-11-03 00:10", false).unwrap()), Some(crate::sheet::filter::parse_time("2026-11-03 01:40", true).unwrap())));
+    w.app.do_action(Action::Order);
+    w.app.do_action(Action::Span(SpanMode::Whole));
+    w.app.do_action(Action::HideColumn(Col::Source));
+    w.app.do_action(Action::MoveColumn(Col::Hunt, -1));
+    w.app.widths.insert(Col::Size, 123.4);
+    w.app.detail_width = Some(401.0);
+    w.app.hide_empty = false;
+    w.settle();
+    w.click_row(2);
+    let picked = w.cursor().unwrap();
+    w.key(Key::Num1);
+    w.written();
+    let (expr, quick, from, to, columns, rows) = (w.app.expr.clone(), w.app.quick.clone(), w.app.from, w.app.to, w.app.columns.clone(), w.app.shown_len());
+    assert!(columns.iter().position(|c| *c == Col::Hunt) < columns.iter().position(|c| *c == Col::FileName), "{columns:?}");
+    drop(w);
+    assert_eq!(names(&d), ["timeline.allymacb", "timeline.csv"], "the CSV plus one file");
+    assert_eq!(verdicts_in(&p), vec![(picked as usize, "confirmed".to_string())]);
+    let kept = json_in(&d.join("timeline.allymacb"));
+    assert_eq!(kept["timeline"], "timeline.csv");
+    assert_eq!(kept["window"]["filter"], "temp .exe");
+    assert_eq!(kept["window"]["quick"], serde_json::json!({"hosts": ["WS01"], "macb": 9}));
+    assert_eq!(kept["window"]["span"], "whole");
+    assert_eq!(kept["window"]["widths"], serde_json::json!({"size": 123}));
+    assert!(std::fs::metadata(d.join("timeline.allymacb")).unwrap().len() < 1000, "a few hundred bytes, whatever the rows");
+
+    // the next window is where this one was left
+    let mut w = again(&p);
+    assert_eq!(w.app.expr, expr);
+    assert_eq!(w.app.quick, quick);
+    assert_eq!((w.app.from, w.app.to), (from, to));
+    assert!(w.app.newest_first);
+    assert_eq!(w.app.span_mode, SpanMode::Whole);
+    assert_eq!(w.app.columns, columns);
+    assert_eq!(w.app.widths.get(&Col::Size), Some(&123.0));
+    assert_eq!(w.app.detail_width, Some(401.0));
+    assert!(!w.app.hide_empty && w.app.detail_open);
+    assert_eq!(w.app.shown_len(), rows);
+    assert_eq!(w.cursor(), Some(picked), "the row picked is picked again");
+    assert_eq!(w.app.selected.len(), 1);
+    assert!(w.app.banners.is_empty(), "{:?}", w.banner_codes());
+    // nothing changed in this second window: the file is as the first left it
+    let bytes = std::fs::read(d.join("timeline.allymacb")).unwrap();
+    for _ in 0..10 {
+        w.frame();
+    }
+    drop(w);
+    assert_eq!(std::fs::read(d.join("timeline.allymacb")).unwrap(), bytes);
+
+    // every filter cleared, the view and the rest as a window nobody touched: the file
+    // holds nothing of the window any more
+    let mut w = again(&p);
+    w.app.expr.clear();
+    w.app.quick = Quick::default();
+    w.app.do_action(Action::Range(None, None));
+    w.app.do_action(Action::Order);
+    w.app.do_action(Action::Span(SpanMode::Usual));
+    w.app.columns = DEFAULT_COLUMNS.to_vec();
+    w.app.widths.clear();
+    w.app.detail_width = None;
+    w.app.hide_empty = true;
+    w.app.refilter();
+    w.settle();
+    w.key(Key::Escape);
+    assert_eq!(w.cursor(), None);
+    drop(w);
+    assert_eq!(json_in(&d.join("timeline.allymacb")), serde_json::json!({}), "nothing left to remember");
+    assert_eq!(names(&d), ["timeline.allymacb", "timeline.csv"]);
+}
+
+#[test]
+fn the_view_and_the_detail_closed_are_remembered_too() {
+    let (mut w, p) = Win::on("state_view", 40);
+    w.key(Key::H);
+    assert_eq!(w.app.view, View::Hunt);
+    drop(w);
+    assert_eq!(json_in(&p.with_extension("allymacb"))["window"], serde_json::json!({"view": "hunt"}));
+    let mut w = again(&p);
+    assert_eq!(w.app.view, View::Hunt);
+    w.key(Key::F);
+    w.app.folders_depth = 3;
+    w.settle();
+    drop(w);
+    let mut w = again(&p);
+    assert_eq!((w.app.view, w.app.folders_depth), (View::Folders, 3));
+    w.key(Key::T);
+    w.click_row(1);
+    w.key(Key::Enter);
+    assert!(!w.app.detail_open);
+    drop(w);
+    let w = again(&p);
+    assert!(!w.app.detail_open && w.app.view == View::Timeline && w.cursor().is_some());
+}
+
+#[test]
+fn what_the_command_line_gives_wins_over_what_was_remembered() {
+    let (mut w, p) = Win::on("state_given", 80);
+    w.app.expr = ".exe".to_string();
+    w.app.refilter();
+    w.settle();
+    w.key(Key::H);
+    w.app.do_action(Action::Order);
+    drop(w);
+    // --ui-view timeline --ui-filter .txt: those two as given, the order as remembered
+    let w = Win::open(StartOptions { timelines: vec![p.clone()], view: View::Timeline, filters: vec![".txt".to_string()], given: Given { view: true, filter: true, ..Default::default() }, ..Default::default() });
+    assert_eq!((w.app.view, w.app.expr.as_str(), w.app.newest_first), (View::Timeline, ".txt", true));
+    // nothing was changed in that window: what is remembered is still the first session
+    drop(w);
+    assert_eq!(json_in(&p.with_extension("allymacb"))["window"], serde_json::json!({"view": "hunt", "filter": ".exe", "newest_first": true}));
+    // --ui-fresh: as if never opened, and the file stays until something is changed
+    let mut w = Win::open(StartOptions { timelines: vec![p.clone()], fresh: true, ..Default::default() });
+    assert_eq!((w.app.view, w.app.expr.as_str(), w.app.newest_first), (View::Timeline, "", false));
+    assert_eq!(w.app.shown_len(), 80);
+    for _ in 0..5 {
+        w.frame();
+    }
+    drop(w);
+    assert_eq!(json_in(&p.with_extension("allymacb"))["window"]["view"], "hunt");
+    // rows named by agentc00pr: the filter of the last time does not narrow them
+    let t = read(&[p.clone()]);
+    let named = crate::sheet::agentlink::named(&[crate::sheet::agentlink::event_of_row(&t, &t.rows[5])], None).unwrap();
+    let w = Win::open(StartOptions { timelines: vec![p.clone()], events: named, given: Given { filter: true, ..Default::default() }, ..Default::default() });
+    assert_eq!((w.app.expr.as_str(), w.app.shown_len()), ("", 1));
+    // --ui-row wins over the row remembered
+    let mut w = again(&p);
+    w.key(Key::T);
+    w.app.expr.clear();
+    w.app.refilter();
+    w.settle();
+    w.click_row(7);
+    drop(w);
+    let w = Win::open(StartOptions { timelines: vec![p.clone()], row: Some(2), given: Given { row: true, ..Default::default() }, ..Default::default() });
+    assert_eq!(w.app.cursor.and_then(|c| w.app.place_of(c)), Some(1));
+}
+
+#[test]
+fn a_row_remembered_that_the_file_no_longer_has_is_passed_over() {
+    let (mut w, p) = Win::on("state_row_gone", 50);
+    w.click_row(40);
+    drop(w);
+    std::fs::write(&p, body(20, "\n")).unwrap();
+    let w = again(&p);
+    assert_eq!(w.cursor(), None);
+    assert!(w.app.banners.is_empty());
+    assert_eq!(w.app.shown_len(), 20);
+}
+
+#[test]
+fn inside_a_case_the_window_leaves_the_csv_alone_next_to_it_and_writes_the_file_of_the_case() {
+    let d = dir("win_state_case");
+    std::fs::write(d.join("case.json"), r#"{"name": "example"}"#).unwrap();
+    let tool = d.join("processed").join("WS01").join("allymacb");
+    std::fs::create_dir_all(&tool).unwrap();
+    let p = write(&tool, "WS01.csv", &body(60, "\n"));
+    // another tool has its part of the same timeline in the file of the case already
+    std::fs::write(d.join("case.agentc00pr"), r#"{"agentc00pr_file": 2, "unknown": [1, 2], "timelines": {"processed/WS01/allymacb/WS01.csv": {"masstin": {"views": [1]}}}}"#).unwrap();
+    let mut w = again(&p);
+    w.app.expr = "temp".to_string();
+    w.app.refilter();
+    w.settle();
+    w.click_row(3);
+    w.key(Key::Num2);
+    w.written();
+    w.app.saved_op(FilterOp::Save(w.app.filter_to_save("temp files"))).unwrap();
+    drop(w);
+    assert_eq!(names(&tool), ["WS01.csv"], "next to the timeline: the CSV and nothing else");
+    assert_eq!(names(&d), ["case.agentc00pr", "case.json", "processed"]);
+    assert_eq!(std::fs::read_to_string(d.join("case.json")).unwrap(), r#"{"name": "example"}"#, "case.json is never written");
+    let v = json_in(&d.join("case.agentc00pr"));
+    let slot = &v["timelines"]["processed/WS01/allymacb/WS01.csv"];
+    assert_eq!(slot["masstin"], serde_json::json!({"views": [1]}), "the other tool's part of this timeline is as it was");
+    assert_eq!(v["unknown"], serde_json::json!([1, 2]));
+    assert_eq!(slot["allymacb"]["window"]["filter"], "temp");
+    assert_eq!(slot["allymacb"]["filters"], serde_json::json!([{"name": "temp files", "filter": "path:temp"}]));
+    assert_eq!(slot["allymacb"]["timeline"], "WS01.csv");
+    assert!(v["rev"].as_u64().unwrap() >= 1);
+    // and it comes back from there
+    let w = again(&p);
+    assert_eq!(w.app.expr, "temp");
+    assert_eq!(w.app.saved_filters().len(), 1);
+    assert!(w.cursor().is_some());
+}
+
+#[test]
+fn keys_of_others_in_the_file_stay_through_a_session_of_the_window() {
+    let (w, p) = Win::on("state_foreign", 30);
+    drop(w);
+    let file = p.with_extension("allymacb");
+    std::fs::write(&file, r#"{"timeline": "timeline.csv", "later": {"deep": [1, {"x": 2}]}, "window": {"view": "hunt", "theirs": {"a": [1]}}, "filters": [{"name": "old", "filter": "x", "theirs": 7}], "hunt_of_tomorrow": "kept"}"#).unwrap();
+    let mut w = again(&p);
+    assert_eq!(w.app.view, View::Hunt);
+    w.key(Key::T);
+    w.app.expr = ".txt".to_string();
+    w.app.refilter();
+    w.settle();
+    w.app.saved_op(FilterOp::Rename("old".into(), "older".into())).unwrap();
+    drop(w);
+    let v = json_in(&file);
+    assert_eq!(v["later"], serde_json::json!({"deep": [1, {"x": 2}]}));
+    assert_eq!(v["hunt_of_tomorrow"], "kept");
+    assert_eq!(v["window"], serde_json::json!({"filter": ".txt", "theirs": {"a": [1]}}), "the view went back to the usual one, their key stayed");
+    assert_eq!(v["filters"], serde_json::json!([{"name": "older", "filter": "x", "theirs": 7}]));
+}
+
+#[test]
+fn a_file_of_what_is_remembered_that_does_not_read_is_said_and_never_written_over() {
+    let d = dir("win_state_corrupt");
+    let p = write(&d, "WS01.csv", &body(30, "\n"));
+    std::fs::write(d.join("WS01.allymacb"), "{\"window\": ").unwrap();
+    let mut w = again(&p);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateCorrupt]);
+    assert!(w.app.banners[0].text.contains("WS01.allymacb") && w.app.banners[0].text.contains("ERR_STATE_CORRUPT_17001"), "{}", w.app.banners[0].text);
+    assert_eq!(w.app.t.rows.len(), 30, "the timeline is open all the same");
+    // the window works, and what is changed in it stays in the window
+    w.key(Key::H);
+    w.app.expr = "temp".to_string();
+    w.app.refilter();
+    w.settle();
+    w.click_row(0);
+    drop(w);
+    assert_eq!(std::fs::read_to_string(d.join("WS01.allymacb")).unwrap(), "{\"window\": ", "not a byte changed");
+    assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_written_says_err_state_write_and_the_window_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("win_state_readonly");
+    let p = write(&d, "WS01.csv", &body(30, "\n"));
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let mut w = again(&p);
+    w.key(Key::H);
+    // the writer has its try a moment later, and the window asks how it went a second after
+    w.until("the write said to have failed", |a| !a.banners.is_empty() || a.state_check.is_none());
+    for _ in 0..40 {
+        w.frame();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if !w.app.banners.is_empty() {
+            break;
+        }
+    }
+    let codes = w.banner_codes();
+    assert_eq!(w.app.view, View::Hunt, "the window goes on");
+    drop(w);
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // (root writes anywhere: nothing to say then)
+    if !d.join("WS01.allymacb").exists() {
+        assert_eq!(codes, vec![ErrorCode::StateWrite]);
+        assert_eq!(names(&d), ["WS01.csv"], "no temporary file is left");
+    }
+}
+
+#[test]
+fn a_picture_of_the_window_reads_what_is_remembered_and_writes_nothing() {
+    let (mut w, p) = Win::on("state_picture", 40);
+    let d = p.parent().unwrap().to_path_buf();
+    w.key(Key::H);
+    drop(w);
+    let kept = std::fs::read(d.join("timeline.allymacb")).unwrap();
+    // a hunt table an older run left beside the timeline: a picture does not take it in
+    write(&d, "timeline.hunt.csv", &format!("{}\n1,yes,0.0001,0.002,2026-11-03,2026-11-03T00:00:00Z,2026-11-03T00:00:00Z,C,file0003,,future,1,0,timestomp,why,evidence,,,meta=1003-128-1,0.0001,87\n", crate::hunt::HUNT_HEADER));
+    let shot = d.join("shot.png");
+    picture_within(StartOptions { timelines: vec![p.clone()], shot: Some(shot.clone()), shot_after: Some(0.0), shot_scale: 1.0, filters: vec!["temp".to_string()], given: Given { filter: true, ..Default::default() }, ..Default::default() }, std::time::Duration::from_secs(60)).unwrap();
+    assert!(shot.is_file());
+    assert_eq!(std::fs::read(d.join("timeline.allymacb")).unwrap(), kept, "a picture is not a session");
+    assert_eq!(names(&d), ["shot.png", "timeline.allymacb", "timeline.csv", "timeline.hunt.csv"]);
+    // the window does take it in: one file next to the timeline
+    let w = again(&p);
+    assert!(w.app.hunt_table.as_deref().is_some_and(|t| t.contains("measured 1")), "{:?}", w.app.hunt_table);
+    drop(w);
+    assert_eq!(names(&d), ["shot.png", "timeline.allymacb", "timeline.csv"]);
+    let w = again(&p);
+    assert!(w.app.hunt_table.is_some(), "read from the one file the next time");
+    assert!(w.app.banners.is_empty());
+}
+
+#[test]
+fn a_hunt_table_kept_of_another_content_is_said_with_err_state_stale() {
+    let d = dir("win_state_stale");
+    let p = write(&d, "WS01.csv", &body(40, "\n"));
+    crate::sheet::hunttable::keep(&p, &format!("{}\n", crate::hunt::HUNT_HEADER)).unwrap();
+    std::fs::write(&p, body(44, "\n")).unwrap();
+    let w = again(&p);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateStale]);
+    assert!(w.app.hunt_table.is_none());
+    assert_eq!(w.app.t.rows.len(), 44);
+    // one that does not read back
+    crate::sheet::statefile::set(&p, "hunt", serde_json::json!({"packing": "zstd", "of": {}, "table": "AAAA"})).unwrap();
+    crate::sheet::statefile::change(&p, &|m| {
+        let print = crate::sheet::kepttable::Print::of_file(&p).unwrap();
+        m.get_mut("hunt").unwrap()["of"] = print.json(&p);
+    })
+    .unwrap();
+    let w = again(&p);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateTable]);
+}
+
+#[test]
+fn a_filter_is_saved_used_renamed_and_deleted_in_the_window() {
+    let (mut w, p) = Win::on("state_filters", 120);
+    assert!(w.app.saved_filters().is_empty());
+    // nothing to save while every row is shown
+    assert!(matches!(w.app.saved_op(FilterOp::Save(w.app.filter_to_save("all"))), Err(remember::Problem::Empty(_))));
+    w.app.expr = "temp .exe".to_string();
+    w.app.quick.macb = 8;
+    w.app.quick.deleted = Some(false);
+    w.app.refilter();
+    w.settle();
+    w.app.do_action(Action::Range(Some(crate::sheet::filter::parse_time("2026-11-03 00:10", false).unwrap()), None));
+    let rows = w.app.shown_len();
+    assert!(rows > 0);
+    // through the dialog, as a person does: the name typed, Enter
+    w.app.dialog = Some(dialogs::Dialog::FilterName(dialogs::FilterName { old: None, name: String::new(), error: None, focus: true }));
+    w.frame();
+    w.frame();
+    w.text("births in temp");
+    w.key(Key::Enter);
+    assert!(w.app.dialog.is_none(), "saved, and the dialog gone");
+    let saved = w.app.saved_filters();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "births in temp");
+    assert!(saved[0].filter.contains("temp") && saved[0].filter.contains(".exe") && saved[0].filter.contains("macb") && saved[0].filter.contains("deleted"), "{}", saved[0].filter);
+    assert_eq!(saved[0].from, "2026-11-03 00:10:00");
+    // a name that is taken on a rename, and an empty one, are said in the dialog
+    w.app.saved_op(FilterOp::Save(Saved { name: "night".into(), from: "2026-11-03 01:00".into(), ..Default::default() })).unwrap();
+    w.app.dialog = Some(dialogs::Dialog::FilterName(dialogs::FilterName { old: Some("night".into()), name: "Births in temp".into(), error: None, focus: true }));
+    w.frame();
+    w.frame();
+    w.key(Key::Enter);
+    match &w.app.dialog {
+        Some(dialogs::Dialog::FilterName(d)) => assert!(d.error.as_deref().is_some_and(|e| e.contains("already saved")), "{:?}", d.error),
+        _ => panic!("the dialog stays, with what is wrong"),
+    }
+    w.key(Key::Escape);
+    assert!(w.app.dialog.is_none());
+    assert!(matches!(w.app.saved_op(FilterOp::Rename("none".into(), "x".into())), Err(remember::Problem::NotFound(_))));
+    assert!(matches!(w.app.saved_op(FilterOp::Save(Saved { name: " ".into(), filter: "x".into(), ..Default::default() })), Err(remember::Problem::Name(_))));
+    w.app.saved_op(FilterOp::Rename("night".into(), "the night".into())).unwrap();
+    // every filter cleared, then the saved one used: the same rows as when it was saved
+    w.app.expr.clear();
+    w.app.quick = Quick::default();
+    w.app.do_action(Action::Range(None, None));
+    w.app.refilter();
+    w.settle();
+    assert_eq!(w.app.shown_len(), 120);
+    w.app.do_action(Action::UseSaved("BIRTHS IN TEMP".into()));
+    w.settle();
+    assert_eq!(w.app.shown_len(), rows);
+    assert!(w.app.quick.is_empty(), "the fast filters are in the text now: {}", w.app.expr);
+    assert!(w.app.from.is_some() && w.app.to.is_none());
+    // one that is not saved is said with its code
+    w.app.do_action(Action::UseSaved("gone".into()));
+    assert_eq!(w.banner_codes(), vec![ErrorCode::SavedFilterNotFound]);
+    drop(w);
+    let v = json_in(&p.with_extension("allymacb"));
+    assert_eq!(v["filters"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["births in temp", "the night"]);
+    // the next window has them; one is deleted, the last one too, and the key goes
+    let mut w = again(&p);
+    assert_eq!(w.app.saved_filters().len(), 2);
+    w.app.saved_op(FilterOp::Delete("the night".into())).unwrap();
+    w.app.saved_op(FilterOp::Delete("births in temp".into())).unwrap();
+    assert!(matches!(w.app.saved_op(FilterOp::Delete("births in temp".into())), Err(remember::Problem::NotFound(_))));
+    drop(w);
+    assert!(json_in(&p.with_extension("allymacb")).get("filters").is_none());
+}
+
+#[test]
+fn a_filter_another_program_saved_meanwhile_is_not_lost_by_the_window() {
+    let (mut w, p) = Win::on("state_filters_both", 40);
+    w.app.expr = "temp".to_string();
+    w.app.refilter();
+    w.settle();
+    // the command line saves one while the window is open
+    crate::sheet::statefile::change(&p, &|m| {
+        let mut v = m.remove("filters").unwrap_or(serde_json::Value::Null);
+        remember::save(&mut v, &Saved { name: "from the command line".into(), filter: ".txt".into(), ..Default::default() }).unwrap();
+        m.insert("filters".to_string(), v);
+    })
+    .unwrap();
+    w.app.saved_op(FilterOp::Save(w.app.filter_to_save("from the window"))).unwrap();
+    drop(w);
+    let names: Vec<String> = json_in(&p.with_extension("allymacb"))["filters"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["from the command line", "from the window"]);
+}
+
+#[test]
+fn the_case_a_timeline_was_taken_to_is_remembered_and_offered_again() {
+    let d = dir("win_state_agent");
+    let p = write(&d, "WS01.csv", &body(20, "\n"));
+    let case = d.join("cases").join("example");
+    std::fs::create_dir_all(&case).unwrap();
+    crate::sheet::ops::remember_case(&p, &case.to_string_lossy());
+    assert_eq!(json_in(&d.join("WS01.allymacb"))["agentc00pr"]["case"], case.to_string_lossy().as_ref());
+    let w = again(&p);
+    assert_eq!(w.app.agent_case.as_deref(), Some(case.to_string_lossy().as_ref()));
+    // a timeline inside the case needs no note: where it is says it
+    std::fs::write(case.join("case.json"), "{}").unwrap();
+    let inside = write(&case, "SRV01.csv", &body(5, "\n"));
+    crate::sheet::ops::remember_case(&inside, &case.to_string_lossy());
+    assert_eq!(names(&case), ["SRV01.csv", "case.json"]);
+}
+
+#[test]
+fn the_fast_filters_go_into_what_is_remembered_and_come_back() {
+    let mut q = Quick::default();
+    assert_eq!(quick_json(&q), serde_json::Value::Null);
+    q.hosts.insert("WS01".into());
+    q.hosts.insert(String::new());
+    q.macb = 5;
+    q.actions.insert("FILE_CREATE".into());
+    q.sources.insert("mft".into());
+    q.deleted = Some(true);
+    q.hunt = "flagged".into();
+    q.verdict = "none".into();
+    let v = quick_json(&q);
+    assert_eq!(v, serde_json::json!({"hosts": ["", "WS01"], "macb": 5, "actions": ["FILE_CREATE"], "sources": ["mft"], "deleted": true, "hunt": "flagged", "verdict": "none"}));
+    assert_eq!(quick_from(&v), q);
+    // a word no menu has, a number out of range, a value of another kind: left out
+    let odd = quick_from(&serde_json::json!({"hunt": "everything", "verdict": 7, "macb": 255, "hosts": "WS01", "deleted": "yes"}));
+    assert_eq!(odd, Quick { macb: 15, ..Default::default() });
+    assert_eq!(quick_from(&serde_json::Value::Null), Quick::default());
+}
+
+// ------------------------------------------------------------------ how it is drawn
+
+#[test]
+fn a_window_left_alone_asks_for_no_frame() {
+    // with no timeline open
+    let mut w = Win::open(StartOptions::default());
+    for _ in 0..5 {
+        w.frame();
+    }
+    assert_eq!(w.repaint, None, "no timeline, nothing under way: no frame asked for");
+    // with one open, read and shown
+    let (mut w, _) = Win::on("idle", 200);
+    for _ in 0..10 {
+        w.frame();
+    }
+    assert_eq!(w.repaint, None, "a timeline open and nothing under way: no frame asked for");
+    // a row picked, the detail open, a mark written and said to be saved: asleep again
+    // (a change to remember asks for one look a second later, to say a write that failed)
+    w.click_row(3);
+    w.key(Key::Num1);
+    w.written();
+    w.time += 1.5;
+    for _ in 0..6 {
+        w.frame();
+    }
+    assert_eq!(w.repaint, None);
+    // in the other views too
+    for key in [Key::H, Key::F] {
+        w.key(key);
+        w.settle();
+        w.time += 1.5;
+        for _ in 0..6 {
+            w.frame();
+        }
+        assert_eq!(w.repaint, None, "{key:?}");
+    }
+    // a change to remember asks for one look a second later (how the write went), no more
+    w.key(Key::T);
+    w.frame();
+    assert!(w.repaint.is_some_and(|d| d <= std::time::Duration::from_secs(1)), "{:?}", w.repaint);
+    w.time += 1.5;
+    w.frame();
+    w.frame();
+    assert_eq!(w.repaint, None);
+}
+
+#[test]
+fn work_under_way_is_shown_as_it_goes_and_slower_in_a_window_nobody_looks_at() {
+    let (mut w, _) = Win::on("working", 300);
+    w.frame();
+    assert_eq!(w.repaint, None);
+    // something under way (agentc00pr being started, here): a frame ten times a second
+    w.app.agent_working = true;
+    w.frame();
+    w.frame();
+    assert_eq!(w.repaint, Some(std::time::Duration::from_millis(100)), "ten times a second while something is under way");
+    // the same work, with the window behind another one
+    w.focused = false;
+    w.frame();
+    w.frame();
+    assert_eq!(w.repaint, Some(std::time::Duration::from_millis(500)), "twice a second where nobody sees it");
+    // done: asleep, in front or behind
+    w.app.agent_working = false;
+    for _ in 0..3 {
+        w.frame();
+    }
+    assert_eq!(w.repaint, None);
+    w.focused = true;
+    for _ in 0..3 {
+        w.frame();
+    }
+    assert_eq!(w.repaint, None);
+}
+
+#[test]
+fn a_window_behind_another_does_not_look_at_the_files_and_looks_when_it_comes_back() {
+    let (mut w, p) = Win::on("unfocused", 30);
+    w.focused = false;
+    w.frame();
+    // another program writes the timeline while the window is behind it
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut text = std::fs::read_to_string(&p).unwrap();
+    text.push_str(&row("2026-11-04T00:00:00Z", "WS01", "", "m...", "mft", 1, "", "9999-128-1", "C:\\new.txt", "", "", ""));
+    text.push('\n');
+    std::fs::write(&p, text).unwrap();
+    for _ in 0..80 {
+        w.frame();
+    }
+    assert!(w.app.banners.is_empty(), "four seconds of frames out of sight: the files were not looked at");
+    assert_eq!(w.repaint, None, "and no frame is asked for");
+    // back in front: the first frames look, and say it
+    w.focused = true;
+    for _ in 0..60 {
+        w.frame();
+    }
+    assert_eq!(w.banner_codes(), vec![ErrorCode::TableChangedOnDisk]);
+}
+
+#[test]
+fn the_cpu_draws_without_effects_and_ui_motion_keeps_them() {
+    let effects = |start: StartOptions| {
+        let ctx = egui::Context::default();
+        let app = App::new(&ctx, "nothing".to_string(), start);
+        (app.effects, ctx.global_style().animation_time)
+    };
+    let (on, time) = effects(StartOptions::default());
+    assert!(on && time > 0.0, "OpenGL: the effects are on");
+    let (on, time) = effects(StartOptions { on_cpu: true, ..Default::default() });
+    assert!(!on && time == 0.0, "the CPU: nothing moves by itself");
+    let (on, time) = effects(StartOptions { on_cpu: true, motion: true, ..Default::default() });
+    assert!(on && time > 0.0, "--ui-motion keeps them");
+}
+
+#[test]
+fn frames_that_take_long_turn_the_effects_off_once_and_say_err_window_slow_frames() {
+    let (mut w, _) = Win::on("slow", 50);
+    assert!(w.app.effects);
+    // quick frames: nothing
+    w.app.frame_cost = Some(0.004);
+    for _ in 0..60 {
+        w.frame();
+    }
+    assert!(w.app.effects && w.app.banners.is_empty());
+    // slow ones, and one in time among them: the count starts again
+    w.app.frame_cost = Some(0.150);
+    for _ in 0..calm::SLOW_FRAMES - 1 {
+        w.frame();
+    }
+    w.app.frame_cost = Some(0.004);
+    w.frame();
+    w.app.frame_cost = Some(0.150);
+    for _ in 0..calm::SLOW_FRAMES - 1 {
+        w.frame();
+    }
+    assert!(w.app.effects && w.app.banners.is_empty(), "not yet");
+    w.frame();
+    assert!(!w.app.effects, "the {}th slow frame in a row", calm::SLOW_FRAMES);
+    assert_eq!(w.ctx.global_style().animation_time, 0.0);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::WindowSlowFrames]);
+    assert!(w.app.banners[0].text.contains("ERR_WINDOW_SLOW_FRAMES_15014") && w.app.banners[0].text.contains("150 ms") && w.app.banners[0].text.contains("--ui-motion"), "{}", w.app.banners[0].text);
+    // said once: dismissed, it does not come back however slow the frames stay
+    w.app.banners.clear();
+    for _ in 0..100 {
+        w.frame();
+    }
+    assert!(w.app.banners.is_empty());
+    // --ui-motion: asked for by name, they stay on whatever the frames take
+    let d = dir("win_slow_motion");
+    let p = write(&d, "t.csv", &body(20, "\n"));
+    let mut w = Win::open(StartOptions { timelines: vec![p], motion: true, ..Default::default() });
+    w.app.frame_cost = Some(0.300);
+    for _ in 0..100 {
+        w.frame();
+    }
+    assert!(w.app.effects && w.app.banners.is_empty());
+}
+
+#[test]
+fn a_timeline_larger_than_the_memory_free_is_err_table_memory_and_is_not_read() {
+    let d = dir("win_memory");
+    let p = write(&d, "WS01.csv", &body(200, "\n"));
+    let size = std::fs::metadata(&p).unwrap().len();
+    let ctx = egui::Context::default();
+    let mut app = App::new(&ctx, "nothing".to_string(), StartOptions::default());
+    app.memory = Some(crate::sheet::machine::Check::Free(size));
+    let mut w = Win { ctx, app, time: 1.0, size: vec2(1500.0, 940.0), mods: Modifiers::default(), mods_sent: Modifiers::default(), events: Vec::new(), copied: Vec::new(), dropped: Vec::new(), focused: true, repaint: None };
+    w.app.open(vec![p.clone()], None);
+    w.settle();
+    assert_eq!(w.banner_codes(), vec![ErrorCode::TableMemory]);
+    assert!(w.app.banners[0].text.contains("ERR_TABLE_MEMORY_11019") && w.app.banners[0].text.contains("are free") && w.app.banners[0].text.contains("ALLYMACB_UI_MEMORY_CHECK=off"), "{}", w.app.banners[0].text);
+    assert!(w.app.t.files.is_empty(), "nothing was read");
+    // with room for it, it opens
+    w.app.banners.clear();
+    w.app.memory = Some(crate::sheet::machine::Check::Free(size * 2));
+    w.app.open(vec![p.clone()], None);
+    w.settle();
+    assert_eq!(w.app.t.rows.len(), 200);
+    assert!(w.app.banners.is_empty());
+    // and the check turned off reads whatever the memory
+    w.app.memory = Some(crate::sheet::machine::Check::Off);
+    w.app.open(vec![p], None);
+    w.settle();
+    assert_eq!(w.app.t.rows.len(), 200);
+}
+
+#[test]
+fn the_renderer_is_the_one_asked_for_by_the_option_or_else_by_the_environment() {
+    use calm::Renderer;
+    assert_eq!(renderer_of(None, None).unwrap(), Renderer::Auto);
+    assert_eq!(renderer_of(Some("glow"), Some("software")).unwrap(), Renderer::OpenGl, "the option wins");
+    assert_eq!(renderer_of(None, Some("software")).unwrap(), Renderer::Cpu, "the command started again is told through the environment");
+    assert_eq!(renderer_of(Some("picture"), None).unwrap(), Renderer::Picture);
+    let e = renderer_of(Some("vulkan"), None).unwrap_err();
+    assert!(e.code() == ErrorCode::WindowBadRenderer && e.to_string().contains("--ui-renderer 'vulkan'"), "{e}");
+    let e = renderer_of(None, Some("metal")).unwrap_err();
+    assert!(e.code() == ErrorCode::WindowBadRenderer && e.to_string().contains("ALLYMACB_UI_RENDERER 'metal'"), "{e}");
+    // what is said when OpenGL fails carries its code, and so does a start that failed
+    assert_eq!(ErrorCode::WindowFellBack.as_str(), "ERR_WINDOW_FELL_BACK_15013");
+    assert_eq!(ErrorCode::WindowStartAgain.as_str(), "ERR_WINDOW_START_AGAIN_15015");
+}
+
+// ------------------------------------------------------------------ the columns and the panels
+
+#[test]
+fn at_1280_by_720_with_the_detail_open_the_table_does_not_move_sideways() {
+    let d = dir("win_narrow");
+    let p = write(&d, "t.csv", &body(80, "\n"));
+    let mut w = Win::sized(StartOptions { timelines: vec![p], ..Default::default() }, vec2(1280.0, 720.0));
+    w.click_row(2);
+    w.frame();
+    assert!(w.app.detail_open && w.cursor().is_some());
+    assert_eq!(w.app.hscroll, 0.0);
+    let laid = grid::layout(&w.app.shown_columns(), w.app.table_rect.width() - 12.0, &w.app.widths, w.app.fit);
+    assert!(laid.total <= w.app.table_rect.width() - 12.0 + 0.5, "the columns fit: {} in {}", laid.total, w.app.table_rect.width());
+    assert!(!w.app.gave_way.is_empty(), "some gave way");
+    assert!(laid.cols.contains(&Col::Time) && laid.cols.contains(&Col::FileName) && laid.cols.contains(&Col::Hunt) && laid.cols.contains(&Col::Verdict));
+    // the detail closed: they are back
+    w.key(Key::Enter);
+    w.frame();
+    assert!(w.app.gave_way.is_empty(), "{:?}", w.app.gave_way);
+    // asked not to fit: every column, and the table moves sideways
+    w.key(Key::Enter);
+    w.app.fit = false;
+    w.frame();
+    assert!(w.app.gave_way.is_empty());
+    let laid = grid::layout(&w.app.shown_columns(), w.app.table_rect.width() - 12.0, &w.app.widths, false);
+    assert!(laid.total > w.app.table_rect.width());
+}
+
+#[test]
+fn a_column_is_moved_and_taken_out_and_the_usual_ones_come_back() {
+    let (mut w, _) = Win::on("columns_move", 30);
+    let at = |w: &Win, c: Col| w.app.columns.iter().position(|x| *x == c).unwrap();
+    let (size, name) = (at(&w, Col::Size), at(&w, Col::FileName));
+    w.app.do_action(Action::MoveColumn(Col::FileName, -1));
+    // (host, action and deleted are empty in some timelines and not in the table: a move goes past them)
+    assert!(at(&w, Col::FileName) < name);
+    w.app.do_action(Action::MoveColumn(Col::Time, -1));
+    assert_eq!(at(&w, Col::Time), 0, "the first stays the first");
+    let last = *w.app.columns.last().unwrap();
+    w.app.do_action(Action::MoveColumn(last, 1));
+    assert_eq!(*w.app.columns.last().unwrap(), last);
+    w.app.do_action(Action::HideColumn(Col::Size));
+    assert!(!w.app.columns.contains(&Col::Size));
+    let _ = size;
+    // the last column is never taken out
+    w.app.columns = vec![Col::Time];
+    w.app.do_action(Action::HideColumn(Col::Time));
+    assert_eq!(w.app.columns, vec![Col::Time]);
+}
+
+#[test]
+fn the_edge_of_a_column_name_is_dragged_to_size_it_and_the_detail_too() {
+    let (mut w, _) = Win::on("columns_drag", 30);
+    w.frame();
+    let r = w.app.table_rect;
+    let cols = w.app.shown_columns();
+    let laid = grid::layout(&cols, r.width() - 12.0, &w.app.widths, w.app.fit);
+    let k = laid.cols.iter().position(|c| *c == Col::Size).unwrap();
+    let edge = pos2(r.left() + laid.edges[k].0 + laid.edges[k].1 - 3.0, r.top() - 14.0);
+    let before = laid.edges[k].1;
+    w.drag(edge, edge + vec2(40.0, 0.0));
+    let now = *w.app.widths.get(&Col::Size).expect("sized by hand");
+    assert!((now - (before + 40.0)).abs() < 6.0, "{before} -> {now}");
+    // the detail: narrower and wider within what the window allows
+    assert_eq!(detail::width_in(1500.0, None), 420.0);
+    assert_eq!(detail::width_in(1280.0, None), 1280.0 * 0.28);
+    assert_eq!(detail::width_in(1000.0, None), 330.0);
+    assert_eq!(detail::width_in(1500.0, Some(100.0)), detail::LEAST);
+    assert!((detail::width_in(1500.0, Some(5000.0)) - 900.0).abs() < 0.01);
+    assert_eq!(detail::width_in(1500.0, Some(480.0)), 480.0);
+}
+
+#[test]
+fn the_bars_of_the_strip_end_below_the_words_above_them() {
+    for size in [vec2(1280.0, 720.0), vec2(1500.0, 940.0), vec2(3840.0, 2160.0)] {
+        let d = dir("win_strip_room");
+        let p = write(&d, "t.csv", &body(300, "\n"));
+        let mut w = Win::sized(StartOptions { timelines: vec![p], ..Default::default() }, size);
+        w.frame();
+        let bars = w.app.strip_rect;
+        // the strip is a band of a set height: the words have their line at its top, then
+        // a gap, then the bars; the times are under the bars
+        let most = strip::HEIGHT - 6.0 - strip::WORDS - strip::GAP - 16.0;
+        assert!(bars.height() <= most + 0.5 && bars.height() >= 40.0, "{size:?}: the bars are {} high, {most} is their room", bars.height());
+        assert!(strip::WORDS >= 20.0 && strip::GAP >= 6.0, "a line of words and air under it");
+        // and the table starts under the strip, not under its bars
+        assert!(w.app.table_rect.top() > bars.bottom() + 16.0, "{size:?}");
     }
 }

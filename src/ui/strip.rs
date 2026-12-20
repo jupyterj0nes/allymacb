@@ -8,7 +8,13 @@ use super::theme::{self, tint};
 use super::{Action, App, SpanMode};
 use crate::sheet::table::{self, thousands};
 
-const HEIGHT: f32 = 96.0;
+/// The height of the strip: a line of words, a gap, the bars, the line of the two ends.
+pub(super) const HEIGHT: f32 = 106.0;
+/// The room of the words above the bars, and the gap under them: nothing drawn for the
+/// bars (the tallest one, the range, the line of the row picked, what is under the pointer)
+/// goes into it.
+pub(super) const WORDS: f32 = 22.0;
+pub(super) const GAP: f32 = 8.0;
 
 /// The time a place across the strip is.
 fn time_at(app: &App, area: Rect, x: f32) -> i64 {
@@ -44,8 +50,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.painter().rect_filled(full, 8.0, theme::PANEL);
         let d = app.density.clone();
         // the words above the bars
-        let top = Rect::from_min_max(full.min + vec2(10.0, 3.0), pos2(full.right() - 8.0, full.top() + 22.0));
-        let area = Rect::from_min_max(pos2(full.left() + 10.0, full.top() + 24.0), pos2(full.right() - 10.0, full.bottom() - 16.0));
+        let top = Rect::from_min_max(full.min + vec2(10.0, 3.0), pos2(full.right() - 8.0, full.top() + WORDS));
+        let area = Rect::from_min_max(pos2(full.left() + 10.0, full.top() + WORDS + GAP), pos2(full.right() - 10.0, full.bottom() - 16.0));
         #[cfg(test)]
         {
             app.strip_rect = area;
@@ -78,8 +84,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if d.bins.is_empty() || d.most() == 0 {
             return;
         }
-        let resp = ui.interact(area.expand2(vec2(0.0, 4.0)), egui::Id::unique("strip_drag"), Sense::click_and_drag());
-        let p = ui.painter().with_clip_rect(full);
+        let resp = ui.interact(area.expand2(vec2(0.0, 3.0)), egui::Id::unique("strip_drag"), Sense::click_and_drag());
+        // (nothing of the bars is drawn above their own room: the words keep theirs)
+        let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(full.left(), area.top() - 1.0), full.max));
         p.line_segment([area.left_bottom(), area.right_bottom()], Stroke::new(1.0, theme::LINE_SOFT));
         // the bars: by the square root of their rows, so a quiet hour is still seen beside a burst
         let n = d.bins.len();
@@ -107,7 +114,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if ranged {
             let (a, b) = (x_of(app, area, lo_t.max(d.from)), x_of(app, area, hi_t.min(d.to)));
             if hi_t >= d.from && lo_t <= d.to {
-                let r = Rect::from_min_max(pos2(a, area.top() - 2.0), pos2(b.max(a + 2.0), area.bottom()));
+                let r = Rect::from_min_max(pos2(a, area.top()), pos2(b.max(a + 2.0), area.bottom()));
                 p.rect_filled(r, 2.0, tint(theme::ACCENT, 0.10));
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
             }
@@ -115,7 +122,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // the row in the detail
         if let Some(r) = app.cursor.and_then(|c| app.t.rows.get(c as usize)).filter(|r| r.has_time() && r.secs >= d.from && r.secs <= d.to) {
             let x = x_of(app, area, r.secs);
-            p.line_segment([pos2(x, area.top() - 2.0), pos2(x, area.bottom())], Stroke::new(1.5, theme::WOOL));
+            p.line_segment([pos2(x, area.top()), pos2(x, area.bottom())], Stroke::new(1.5, theme::WOOL));
         }
         // the two ends, and what lies beyond them
         let foot = area.bottom() + 8.0;
@@ -131,11 +138,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if let Some(pos) = resp.hover_pos() {
             let k = (((pos.x - area.left()) / w) as usize).min(n - 1);
             let t = time_at(app, area, pos.x);
-            p.line_segment([pos2(pos.x, area.top() - 2.0), pos2(pos.x, area.bottom())], Stroke::new(1.0, tint(theme::WOOL, 0.5)));
+            p.line_segment([pos2(pos.x, area.top()), pos2(pos.x, area.bottom())], Stroke::new(1.0, tint(theme::WOOL, 0.5)));
             let said = format!("{}   {} rows{}", table::fmt_time(t, 0, 0), thousands(d.bins[k] as u64), if d.flagged[k] > 0 { format!(", {} flagged", thousands(d.flagged[k] as u64)) } else { String::new() });
             let g = p.layout_no_wrap(said, theme::mono(11.0), theme::WOOL);
             let x = (pos.x + 8.0).min(area.right() - g.size().x - 6.0).max(area.left());
-            let plate = Rect::from_min_size(pos2(x - 4.0, area.top() - 3.0), g.size() + vec2(8.0, 4.0));
+            let plate = Rect::from_min_size(pos2(x - 4.0, area.top()), g.size() + vec2(8.0, 4.0));
             p.rect_filled(plate, 4.0, theme::INK_DEEP);
             p.galley(plate.min + vec2(4.0, 2.0), g, theme::WOOL);
         }
@@ -148,7 +155,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if resp.dragged()
             && let (Some(x0), Some(pos)) = (ui.data(|m| m.get_temp::<f32>(grab)), resp.interact_pointer_pos())
         {
-            let r = Rect::from_min_max(pos2(x0.min(pos.x).max(area.left()), area.top() - 2.0), pos2(x0.max(pos.x).min(area.right()), area.bottom()));
+            let r = Rect::from_min_max(pos2(x0.min(pos.x).max(area.left()), area.top()), pos2(x0.max(pos.x).min(area.right()), area.bottom()));
             p.rect_filled(r, 2.0, tint(theme::WOOL, 0.14));
             p.rect_stroke(r, 2.0, Stroke::new(1.0, theme::WOOL), egui::StrokeKind::Inside);
         }

@@ -8,6 +8,7 @@
 //! Nothing here goes over every row in a frame: a timeline is read, narrowed and summed
 //! up on other threads, and the frame draws the rows in sight.
 
+pub mod calm;
 mod detail;
 mod dialogs;
 mod folders;
@@ -28,6 +29,8 @@ use crate::error::{AllyError, ErrorCode, Result};
 use crate::sheet::agentlink::{self, Named};
 use crate::sheet::filter::{self, Clause, Filter, Quick};
 use crate::sheet::marks::{self, Patch};
+use crate::sheet::remember::{self, RowKey, Saved};
+use crate::sheet::statefile;
 use crate::sheet::summary::{self, Density, Finding, Folder};
 use crate::sheet::table::{self, thousands, Col, LoadOptions, Progress, Table, Warning};
 
@@ -71,6 +74,27 @@ pub struct StartOptions {
     pub shot_scale: f32,
     /// The size of the picture in points; 1500 x 940 when not given.
     pub shot_size: Option<(f32, f32)>,
+    /// Keep the effects of the window when the CPU draws it (`--ui-motion`).
+    pub motion: bool,
+    /// Open without putting back what was remembered of the timeline (`--ui-fresh`).
+    pub fresh: bool,
+    /// The parts given on the command line: they are what the window opens with, whatever
+    /// was remembered of them.
+    pub given: Given,
+    /// The CPU draws the window (set by what opens it).
+    pub on_cpu: bool,
+}
+
+/// Which parts of how the window opens were given on the command line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Given {
+    pub view: bool,
+    pub filter: bool,
+    pub range: bool,
+    pub columns: bool,
+    pub order: bool,
+    pub row: bool,
+    pub folders_depth: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +106,15 @@ pub enum View {
 }
 
 impl View {
+    /// The name `--ui-view` takes, and the one remembered.
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Timeline => "timeline",
+            View::Hunt => "hunt",
+            View::Folders => "folders",
+        }
+    }
+
     pub fn parse(s: &str) -> Result<View> {
         match s.trim().to_ascii_lowercase().as_str() {
             "timeline" => Ok(View::Timeline),
@@ -159,6 +192,107 @@ pub enum Action {
     Span(SpanMode),
     Finding(usize),
     FolderPick(usize),
+    /// Narrow the rows with a saved filter, by its name.
+    UseSaved(String),
+    /// Move a column of the table one place to the left (-1) or to the right (1).
+    MoveColumn(Col, i32),
+    HideColumn(Col),
+}
+
+/// A change of the filters saved under a name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterOp {
+    Save(Saved),
+    Rename(String, String),
+    Delete(String),
+}
+
+impl FilterOp {
+    /// Makes the change on the value kept under `filters`.
+    pub fn apply(&self, v: &mut serde_json::Value) -> std::result::Result<(), remember::Problem> {
+        match self {
+            FilterOp::Save(f) => remember::save(v, f).map(|_| ()),
+            FilterOp::Rename(old, new) => remember::rename(v, old, new),
+            FilterOp::Delete(name) => remember::delete(v, name),
+        }
+    }
+}
+
+/// The fast filters as they are remembered: only the ones that are on.
+pub fn quick_json(q: &Quick) -> serde_json::Value {
+    let mut o = serde_json::Map::new();
+    let list = |s: &BTreeSet<String>| serde_json::Value::from(s.iter().cloned().collect::<Vec<_>>());
+    if !q.hosts.is_empty() {
+        o.insert("hosts".to_string(), list(&q.hosts));
+    }
+    if q.macb != 0 {
+        o.insert("macb".to_string(), serde_json::Value::from(q.macb));
+    }
+    if !q.actions.is_empty() {
+        o.insert("actions".to_string(), list(&q.actions));
+    }
+    if !q.sources.is_empty() {
+        o.insert("sources".to_string(), list(&q.sources));
+    }
+    if let Some(d) = q.deleted {
+        o.insert("deleted".to_string(), serde_json::Value::from(d));
+    }
+    if !q.hunt.is_empty() {
+        o.insert("hunt".to_string(), serde_json::Value::from(q.hunt.clone()));
+    }
+    if !q.verdict.is_empty() {
+        o.insert("verdict".to_string(), serde_json::Value::from(q.verdict.clone()));
+    }
+    if o.is_empty() { serde_json::Value::Null } else { serde_json::Value::Object(o) }
+}
+
+/// The fast filters from what was remembered. A word that is not one of a menu's is left
+/// out: a file written by hand never leaves a filter on that no button shows.
+pub fn quick_from(v: &serde_json::Value) -> Quick {
+    let set = |k: &str| v.get(k).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<BTreeSet<String>>()).unwrap_or_default();
+    let word = |k: &str, of: &[&str]| v.get(k).and_then(|x| x.as_str()).filter(|w| of.contains(w)).unwrap_or("").to_string();
+    Quick {
+        hosts: set("hosts"),
+        macb: v.get("macb").and_then(|x| x.as_u64()).map_or(0, |m| (m & 15) as u8),
+        actions: set("actions"),
+        sources: set("sources"),
+        deleted: v.get("deleted").and_then(|x| x.as_bool()),
+        hunt: word("hunt", &["flagged", "significant", "candidate"]),
+        verdict: word("verdict", &["marked", "none", "confirmed", "suspicious", "benign"]),
+    }
+}
+
+/// What the load of a timeline read of what is remembered of it.
+#[derive(Default)]
+struct Kept {
+    /// Where it is kept; `None` when the file does not read (nothing is written then).
+    home: Option<statefile::Home>,
+    window: Option<serde_json::Value>,
+    filters: serde_json::Value,
+    agent: Option<String>,
+}
+
+/// Reads what is remembered of a timeline, on the thread that loads it. A window (`writes`)
+/// first puts what older versions left into its place; a picture reads it where it is. A
+/// file that does not read is said (`notes`) and gives no home: nothing is written to it.
+fn read_kept(timeline: &Path, writes: bool, notes: &mut Vec<AllyError>) -> Kept {
+    let home = if writes { statefile::settle(timeline) } else { Ok(statefile::home_of(timeline)) };
+    let home = match home {
+        Ok(h) => h,
+        Err(e) => {
+            notes.push(e.into());
+            return Kept::default();
+        }
+    };
+    match statefile::read_at(&home) {
+        Ok(Some(m)) if statefile::is_of(&m, timeline) => Kept { home: Some(home), window: m.get(remember::WINDOW).cloned(), filters: m.get(remember::FILTERS).cloned().unwrap_or(serde_json::Value::Null), agent: remember::agent_case_of(m.get(remember::AGENT)) },
+        Ok(Some(_)) => Kept::default(),
+        Ok(None) => Kept { home: Some(home), ..Kept::default() },
+        Err(e) => {
+            notes.push(e.into());
+            Kept::default()
+        }
+    }
 }
 
 /// What the strip of activity spans.
@@ -179,6 +313,10 @@ struct Loaded {
     findings: Vec<Finding>,
     /// What reading the hunt's own table gave: how many findings it spoke of.
     hunt: Option<Result<usize>>,
+    kept: Kept,
+    /// What to say without stopping: a file of what is remembered that does not read, a
+    /// hunt table kept that is of another content.
+    notes: Vec<AllyError>,
 }
 
 /// What a write of marks into one file came to.
@@ -196,7 +334,7 @@ enum Msg {
     Folders { key: (u64, usize, usize, usize), folders: Vec<Folder> },
     Saved(Vec<SavedFile>),
     Cases(Result<Vec<(String, String)>>),
-    Agent(Result<(String, Option<PathBuf>)>),
+    Agent(Result<(String, Option<PathBuf>, String)>),
 }
 
 struct Loading {
@@ -362,7 +500,49 @@ pub struct App {
     pub columns: Vec<Col>,
     /// Columns with nothing in any row of this timeline are left out of the table.
     pub hide_empty: bool,
+    /// Columns give way (narrower, then out of the table) so that the table fits the
+    /// window; off, the table moves sideways.
+    pub fit: bool,
+    /// The widths given to columns by hand, in points.
+    pub widths: std::collections::BTreeMap<Col, f32>,
+    /// The columns that gave way in the last frame: chosen, and not in the table for lack
+    /// of room.
+    pub gave_way: Vec<Col>,
     pub detail_open: bool,
+    /// The width given to the detail by hand.
+    pub detail_width: Option<f32>,
+
+    // what is remembered of the timeline
+    /// Whether this window writes what it remembers (a picture of the window does not).
+    writes: bool,
+    closed: bool,
+    /// The first timeline open and where what is remembered of it is kept.
+    home: Option<(PathBuf, statefile::Home)>,
+    /// The `window` object as the file had it, for the keys of others in it.
+    kept_window: Option<serde_json::Value>,
+    /// How the window was when it was last written (or read): nothing is written until it
+    /// differs.
+    last_window: Option<remember::Window>,
+    /// The timelines what is remembered was put back for.
+    remembered_for: Vec<PathBuf>,
+    /// The filters saved under a name, as the value kept under `filters`.
+    pub saved: serde_json::Value,
+    /// The case of agentc00pr the timeline was taken to before.
+    pub agent_case: Option<String>,
+    /// The row to pick once the rows are shown: the one picked the last time.
+    restore_row: Option<RowKey>,
+    /// When to ask what went wrong with the writings of what is remembered.
+    state_check: Option<f64>,
+
+    // how it is drawn
+    /// The effects of the window (fades, glides) are on.
+    pub effects: bool,
+    pub guard: calm::FrameGuard,
+    /// What the last frame took, when a test says it.
+    #[cfg(test)]
+    pub frame_cost: Option<f64>,
+    /// What the check of the memory before a load goes by, when it is not the environment.
+    pub memory: Option<crate::sheet::machine::Check>,
     /// The note being typed, and the row it is of.
     pub note: String,
     note_row: Option<u32>,
@@ -422,6 +602,9 @@ fn window_icon() -> egui::IconData {
 impl App {
     pub fn new(ctx: &egui::Context, renderer: String, start: StartOptions) -> App {
         theme::apply(ctx);
+        // drawn by the CPU nothing moves by itself: every frame of an effect is a frame the
+        // processor draws whole (--ui-motion keeps them)
+        calm::set_effects(ctx, calm::effects_on(start.on_cpu, start.motion));
         let (tx, rx) = channel();
         let mark = ctx.load_texture("allymacb_mark", icon_image().unwrap_or_else(|| egui::ColorImage::filled([2, 2], theme::CORAL)), egui::TextureOptions::LINEAR);
         let mut app = App {
@@ -478,7 +661,26 @@ impl App {
             scroll_to: None,
             columns: start.columns.clone().unwrap_or_else(|| DEFAULT_COLUMNS.to_vec()),
             hide_empty: start.columns.is_none(),
+            fit: start.columns.is_none(),
+            widths: Default::default(),
+            gave_way: Vec::new(),
             detail_open: true,
+            detail_width: None,
+            writes: start.shot.is_none(),
+            closed: false,
+            home: None,
+            kept_window: None,
+            last_window: None,
+            remembered_for: Vec::new(),
+            saved: serde_json::Value::Null,
+            agent_case: None,
+            restore_row: None,
+            state_check: None,
+            effects: calm::effects_on(start.on_cpu, start.motion),
+            guard: calm::FrameGuard::default(),
+            #[cfg(test)]
+            frame_cost: None,
+            memory: None,
             note: String::new(),
             note_row: None,
             note_many: String::new(),
@@ -548,18 +750,26 @@ impl App {
         self.loading = Some(Loading { progress: progress.clone(), paths: paths.clone() });
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let max_rows = self.start.max_rows;
+        let writes = self.writes;
+        let memory = self.memory;
         std::thread::spawn(move || {
+            use crate::sheet::machine;
             let opts = LoadOptions { max_rows: max_rows.unwrap_or(table::MAX_ROWS) };
-            let loaded = table::load(&paths, &progress, &opts).map(|(t, warnings)| {
+            // a table that would not fit in the memory that is free is not started
+            let fits = memory.map_or_else(|| machine::check(&paths), |asked| machine::check_as(&paths, asked)).map_err(|e| AllyError::table(ErrorCode::TableMemory, paths.first().map(|p| p.as_path()).unwrap_or(Path::new("")), e.text()));
+            let loaded = fits.and_then(|_| table::load(&paths, &progress, &opts)).map(|(t, warnings)| {
                 let mut findings = summary::findings(&t, &t.flagged);
-                // the hunt's own table: the one named, or the one beside the first timeline
-                let beside = paths.first().map(|p| p.with_extension("hunt.csv")).filter(|p| p.is_file());
-                let hunt = match (&hunt, &beside) {
-                    (Some(h), _) => Some(summary::read_hunt_table(h, &mut findings)),
-                    (None, Some(h)) => summary::read_hunt_table(h, &mut findings).ok().map(Ok),
-                    (None, None) => None,
-                };
-                Loaded { t, warnings, findings, hunt }
+                let mut notes = Vec::new();
+                let (mut kept, mut hunt_read) = (Kept::default(), None);
+                // what is remembered of the first timeline, and the hunt's own table: the
+                // one named, the one kept with the timeline, or one an older run left beside it
+                if let Some(first) = paths.first() {
+                    kept = read_kept(first, writes, &mut notes);
+                    let read = crate::sheet::hunttable::read_for(first, hunt.as_deref(), &mut findings, writes && kept.home.is_some());
+                    notes.extend(read.notes);
+                    hunt_read = read.spoken.map(|(_, spoken)| spoken);
+                }
+                Loaded { t, warnings, findings, hunt: hunt_read, kept, notes }
             });
             let _ = tx.send(Msg::Loaded(generation, Box::new(loaded)));
             ctx.request_repaint();
@@ -581,6 +791,27 @@ impl App {
         let keep = self.cursor.and_then(|c| self.t.rows.get(c as usize).map(|r| (self.t.files[r.file as usize].path.clone(), r.record, r.key)));
         self.t = Arc::new(l.t);
         self.stamps = self.t.files.iter().map(|f| f.stamp).collect();
+        for e in &l.notes {
+            self.banner(Some(e.code()), e.to_string(), None);
+        }
+        // what is remembered of these timelines is put back once, when they are first
+        // opened: reading them again leaves the window as it is
+        let paths: Vec<PathBuf> = self.t.files.iter().map(|f| f.path.clone()).collect();
+        let first_time = paths != self.remembered_for;
+        let kept = l.kept;
+        self.home = paths.first().cloned().zip(kept.home);
+        if first_time {
+            let given = if self.remembered_for.is_empty() { self.start.given } else { Given::default() };
+            self.remembered_for = paths;
+            self.saved = kept.filters;
+            self.agent_case = kept.agent;
+            self.restore_row = None;
+            if let Some(w) = kept.window.as_ref().filter(|_| !self.start.fresh) {
+                self.put_back(&remember::Window::read(Some(w)), given);
+            }
+            self.kept_window = kept.window;
+            self.last_window = None;
+        }
         self.findings = Arc::new(l.findings);
         self.warnings = l.warnings;
         self.hunt_table = match l.hunt {
@@ -641,6 +872,184 @@ impl App {
         }
         self.refilter();
         self.flush();
+        // from here on, a change of the window is a change to remember
+        if self.last_window.is_none() {
+            self.last_window = Some(self.window_now());
+        }
+    }
+
+    // ------------------------------------------------------------- what is remembered
+
+    /// Puts the window as it was left, but for the parts given on the command line.
+    fn put_back(&mut self, w: &remember::Window, given: Given) {
+        if !given.view {
+            self.view = match w.view.as_str() {
+                "hunt" => View::Hunt,
+                "folders" => View::Folders,
+                _ => View::Timeline,
+            };
+        }
+        // rows named by agentc00pr are what the window was opened for: no filter of the
+        // last time narrows them further
+        if !given.filter && self.events.is_empty() {
+            self.expr = w.filter.clone();
+            self.quick = quick_from(&w.quick);
+        }
+        if !given.range {
+            self.from_text = w.from.clone();
+            self.to_text = w.to.clone();
+            (self.from, self.to) = (None, None);
+            self.read_times();
+        }
+        self.span_mode = match w.span {
+            remember::Span::Usual => SpanMode::Usual,
+            remember::Span::Whole => SpanMode::Whole,
+            remember::Span::Custom(a, b) => SpanMode::Custom(a, b),
+        };
+        if !given.order {
+            self.newest_first = w.newest_first;
+        }
+        if !given.columns {
+            if let Some(names) = &w.columns {
+                let mut cols: Vec<Col> = Vec::new();
+                for c in names.iter().filter_map(|n| Col::parse(n)) {
+                    if !cols.contains(&c) {
+                        cols.push(c);
+                    }
+                }
+                if !cols.is_empty() {
+                    self.columns = cols;
+                }
+            }
+            self.hide_empty = w.hide_empty;
+            self.fit = w.fit;
+        }
+        self.widths = w.widths.iter().filter_map(|(n, x)| Col::parse(n).map(|c| (c, x.clamp(grid::NARROWEST, grid::WIDEST)))).collect();
+        self.detail_open = w.detail_open;
+        self.detail_width = w.detail_width;
+        if !given.folders_depth
+            && let Some(d) = w.folders_depth
+        {
+            self.folders_depth = (d as usize).min(32);
+        }
+        if !given.row {
+            self.restore_row = w.row.clone();
+        }
+    }
+
+    /// How the window is now, as it is remembered.
+    pub fn window_now(&self) -> remember::Window {
+        let row = self.cursor.and_then(|c| self.t.rows.get(c as usize)).map(|r| RowKey { file: file_name(&self.t.files[r.file as usize].path), record: r.record as u64, key: r.key });
+        remember::Window {
+            view: if self.view == View::Timeline { String::new() } else { self.view.name().to_string() },
+            filter: self.expr.trim().to_string(),
+            quick: quick_json(&self.quick),
+            from: self.from_text.trim().to_string(),
+            to: self.to_text.trim().to_string(),
+            span: match self.span_mode {
+                SpanMode::Usual => remember::Span::Usual,
+                SpanMode::Whole => remember::Span::Whole,
+                SpanMode::Custom(a, b) => remember::Span::Custom(a, b),
+            },
+            newest_first: self.newest_first,
+            columns: if self.columns == DEFAULT_COLUMNS { None } else { Some(self.columns.iter().map(|c| c.name().to_string()).collect()) },
+            widths: self.widths.iter().map(|(c, w)| (c.name().to_string(), w.round())).collect(),
+            hide_empty: self.hide_empty,
+            fit: self.fit,
+            detail_open: self.detail_open,
+            detail_width: self.detail_width.map(|w| w.round()),
+            folders_depth: if self.folders_depth == 0 { None } else { Some(self.folders_depth as u64) },
+            row,
+        }
+    }
+
+    /// Asks for the window to be written as it is now, when it is not as it was last
+    /// written. The one thread that owns the file writes it, a moment later: this never
+    /// waits on the disk.
+    fn remember(&mut self) {
+        if !self.writes || self.loading.is_some() || self.reopen.is_some() || self.t.files.is_empty() {
+            return;
+        }
+        let (Some((timeline, home)), Some(last)) = (&self.home, &self.last_window) else { return };
+        let now = self.window_now();
+        if *last == now {
+            return;
+        }
+        let value = now.write(self.kept_window.as_ref());
+        statefile::later(home, statefile::keys_change(timeline, vec![(remember::WINDOW.to_string(), value)]));
+        self.last_window = Some(now);
+        self.state_check = Some(self.time + 1.0);
+    }
+
+    /// What went wrong with the writings of what is remembered, said once each.
+    fn state_problems(&mut self) {
+        let Some(at) = self.state_check else { return };
+        if self.time < at {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - self.time));
+            return;
+        }
+        self.state_check = None;
+        let said = self.home.as_ref().map(|(_, home)| statefile::problems_at(home)).unwrap_or_default();
+        for e in said {
+            let e = AllyError::from(e);
+            self.banner(Some(e.code()), e.to_string(), None);
+        }
+    }
+
+    /// The filters saved under a name for the timeline open, in the order they were saved.
+    pub fn saved_filters(&self) -> Vec<Saved> {
+        remember::list(Some(&self.saved))
+    }
+
+    /// The filter as it stands, to be saved under `name`: what is typed and the fast
+    /// filters as one text, and the range as it is typed.
+    pub fn filter_to_save(&self, name: &str) -> Saved {
+        let mut clauses = self.quick.clauses();
+        clauses.extend(self.clauses.iter().cloned());
+        Saved { name: name.to_string(), filter: Filter { from: None, to: None, clauses, events: Vec::new() }.expr(), from: self.from_text.trim().to_string(), to: self.to_text.trim().to_string() }
+    }
+
+    /// Changes the filters saved: here at once, and in the file through its one writer.
+    pub fn saved_op(&mut self, op: FilterOp) -> std::result::Result<(), remember::Problem> {
+        let mut v = self.saved.clone();
+        op.apply(&mut v)?;
+        self.saved = v;
+        if self.writes
+            && let Some((timeline, home)) = &self.home
+        {
+            // the change is made on the list as the file has it when it is written, so a
+            // filter another program saved meanwhile is not lost
+            statefile::later(
+                home,
+                statefile::change_for(timeline, move |m| {
+                    let mut v = m.remove(remember::FILTERS).unwrap_or(serde_json::Value::Null);
+                    let _ = op.apply(&mut v);
+                    if !v.is_null() {
+                        m.insert(remember::FILTERS.to_string(), v);
+                    }
+                }),
+            );
+            self.state_check = Some(self.time + 1.0);
+        }
+        Ok(())
+    }
+
+    /// Narrows the rows with a saved filter: it takes the place of what is typed, of the
+    /// fast filters and of the range.
+    pub fn use_saved(&mut self, name: &str) {
+        let f = match remember::find(Some(&self.saved), name) {
+            Ok(f) => f,
+            Err(p) => return self.banner(Some(ErrorCode::SavedFilterNotFound), AllyError::state(ErrorCode::SavedFilterNotFound, p.text().to_string()).to_string(), None),
+        };
+        self.quick = Quick::default();
+        self.events.clear();
+        self.expr = f.filter.clone();
+        self.from_text = f.from.clone();
+        self.to_text = f.to.clone();
+        (self.from, self.to) = (None, None);
+        self.read_times();
+        self.refilter();
+        self.say(format!("Saved filter: {}", f.name));
     }
 
     // ------------------------------------------------------------- narrowing the rows
@@ -1017,9 +1426,10 @@ impl App {
     pub fn agent_go(&mut self, exe: PathBuf, folder: String, new_name: Option<String>, rows: Vec<u32>) {
         self.agent_working = true;
         let t = self.t.clone();
+        let writes = self.writes;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let go = || -> Result<(String, Option<PathBuf>)> {
+            let go = || -> Result<(String, Option<PathBuf>, String)> {
                 let timelines: Vec<PathBuf> = t.files.iter().map(|f| std::fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone())).collect();
                 let missing: Vec<PathBuf> = timelines.iter().filter(|p| !agentlink::in_case(&folder, p)).cloned().collect();
                 if !missing.is_empty() || new_name.is_some() {
@@ -1027,7 +1437,12 @@ impl App {
                 }
                 let events: Vec<String> = rows.iter().map(|&r| agentlink::event_of_row(&t, &t.rows[r as usize])).collect();
                 let file = agentlink::open(&exe, &folder, &events, &std::env::temp_dir())?;
-                Ok((if events.is_empty() { format!("agentc00pr opens on the case in {folder}") } else { format!("agentc00pr opens on {} row(s), in the case in {folder}", events.len()) }, file))
+                // the case it was taken to is remembered with the timeline (on this thread:
+                // the window does not wait on the disk)
+                if writes && let Some(first) = t.files.first() {
+                    crate::sheet::ops::remember_case(&first.path, &folder);
+                }
+                Ok((if events.is_empty() { format!("agentc00pr opens on the case in {folder}") } else { format!("agentc00pr opens on {} row(s), in the case in {folder}", events.len()) }, file, folder.clone()))
             };
             let _ = tx.send(Msg::Agent(go()));
             ctx.request_repaint();
@@ -1071,6 +1486,22 @@ impl App {
                         let e = AllyError::agent(ErrorCode::AgentNoRows, format!("none of the {} row(s) it named is in the timeline(s) open here: they are rows of another timeline, or it was written again since", self.events.len()));
                         self.banner(Some(e.code()), e.to_string(), None);
                     }
+                    // the row picked the last time, when the file still has it
+                    if let Some(k) = self.restore_row.take()
+                        && self.start.row.is_none()
+                        && self.cursor.is_none()
+                    {
+                        let file = self.t.files.iter().position(|f| file_name(&f.path) == k.file);
+                        let row = file.zip(u32::try_from(k.record).ok()).and_then(|(f, record)| self.t.find_record(f as u16, record, k.key));
+                        if let Some(row) = row {
+                            self.pick(row, Pick::One);
+                            self.scroll_to = Some(row);
+                            // (a row put back is not a change to remember)
+                            if let Some(last) = &mut self.last_window {
+                                last.row = Some(k);
+                            }
+                        }
+                    }
                     if let Some(n) = self.start.row.take() {
                         if n >= 1 && (n as usize) <= self.shown_len() {
                             let row = self.row_at(n as usize - 1);
@@ -1101,7 +1532,16 @@ impl App {
                     if let Some(dialogs::Dialog::Agent(d)) = &mut self.dialog {
                         d.listing = false;
                         match cases {
-                            Ok(c) => d.cases = c,
+                            Ok(c) => {
+                                // the case the timeline was taken to before is the one offered
+                                if d.pick.is_none()
+                                    && let Some(before) = &self.agent_case
+                                {
+                                    let same = |a: &str| a == before || std::fs::canonicalize(a).ok().is_some_and(|x| Some(x) == std::fs::canonicalize(before).ok());
+                                    d.pick = c.iter().position(|(_, folder)| same(folder));
+                                }
+                                d.cases = c;
+                            }
                             Err(e) => d.error = Some(e.to_string()),
                         }
                     }
@@ -1109,10 +1549,11 @@ impl App {
                 Msg::Agent(done) => {
                     self.agent_working = false;
                     match done {
-                        Ok((said, file)) => {
+                        Ok((said, file, folder)) => {
                             self.events_files.extend(file);
                             self.dialog = None;
                             self.say(said);
+                            self.agent_case = Some(folder);
                         }
                         Err(e) => match &mut self.dialog {
                             Some(dialogs::Dialog::Agent(d)) => d.error = Some(e.to_string()),
@@ -1187,6 +1628,26 @@ impl App {
                     self.scroll_to = Some(row);
                 }
             }
+            Action::UseSaved(name) => self.use_saved(&name),
+            Action::MoveColumn(col, by) => {
+                if let Some(i) = self.columns.iter().position(|c| *c == col) {
+                    // past the columns that are not in the table now, to the next one that is
+                    let shown = self.shown_columns();
+                    let mut j = i as i32 + by;
+                    while j >= 0 && (j as usize) < self.columns.len() && !shown.contains(&self.columns[j as usize]) {
+                        j += by;
+                    }
+                    if j >= 0 && (j as usize) < self.columns.len() {
+                        let c = self.columns.remove(i);
+                        self.columns.insert(j as usize, c);
+                    }
+                }
+            }
+            Action::HideColumn(col) => {
+                if self.columns.len() > 1 {
+                    self.columns.retain(|c| *c != col);
+                }
+            }
             Action::FolderPick(i) => {
                 if let Some(f) = self.folders.get(i) {
                     let sep = if f.path.contains('/') && !f.path.contains('\\') { '/' } else { '\\' };
@@ -1234,16 +1695,36 @@ impl App {
         if let Some(l) = &self.loading {
             l.progress.cancel.store(true, Ordering::Relaxed);
         }
+        // how the window is left is in its file before the window is gone
+        if self.writes && !self.closed {
+            self.closed = true;
+            self.remember();
+            if let Some((_, home)) = &self.home {
+                statefile::flush_at(home);
+                for e in statefile::problems_at(home) {
+                    eprintln!("[!] {}", AllyError::from(e));
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------- the frame
 
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let began = std::time::Instant::now();
         self.time = ctx.input(|i| i.time);
+        // a window behind another one, or minimised, is not being looked at
+        let focused = ctx.input(|i| i.focused && i.viewport().focused != Some(false) && i.viewport().minimized != Some(true));
         self.poll();
         self.start_reopen();
-        self.check_stamps();
+        // the files are looked at for a write of another program when a frame is drawn
+        // anyway (a key, the pointer, the window coming back to the front): never on a
+        // timer of its own, so a window left alone asks for no frame
+        if focused {
+            self.check_stamps();
+        }
+        self.state_problems();
         if let Some(due) = self.expr_due {
             if self.time >= due {
                 self.refilter();
@@ -1306,11 +1787,28 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(self.search_id));
         }
         self.shoot(&ctx);
-        if self.loading.is_some() || !self.settled() || self.pending() > 0 || self.agent_working {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        } else if !self.t.files.is_empty() {
-            // a look at the files, for a write of another program
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(STAMP_EVERY));
+        self.remember();
+        // frames that take long for a while, with the effects on: the effects go off, said
+        // once. Not when they were asked for by name (--ui-motion).
+        let cost = began.elapsed().as_secs_f64();
+        #[cfg(test)]
+        let cost = self.frame_cost.unwrap_or(cost);
+        if self.effects && !self.start.motion {
+            if self.guard.frame(cost) {
+                self.effects = false;
+                calm::set_effects(&ctx, false);
+                let said = format!("[{}] {}", ErrorCode::WindowSlowFrames, self.guard.said());
+                self.banner(Some(ErrorCode::WindowSlowFrames), said, None);
+            }
+        } else {
+            self.guard.rest();
+        }
+        // a window with nothing under way asks for no frame: the next one is the one a key
+        // or the pointer brings. Work under way is shown ten times a second, twice a second
+        // in a window nobody is looking at.
+        let working = self.loading.is_some() || !self.settled() || self.pending() > 0 || self.agent_working;
+        if let calm::Next::After(secs) = calm::next_frame(working, 0.1, None, focused) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs));
         }
     }
 
@@ -1721,32 +2219,90 @@ impl App {
                 }
                 changed |= choice_menu(ui, "Hunt", &mut self.quick.hunt, &[("", "any"), ("flagged", "flagged: significant or candidate"), ("significant", "significant"), ("candidate", "candidate")], theme::HEATHER);
                 changed |= choice_menu(ui, "Verdict", &mut self.quick.verdict, &[("", "any"), ("marked", "marked: any verdict"), ("none", "not marked"), ("confirmed", "confirmed"), ("suspicious", "suspicious"), ("benign", "benign")], theme::BROOM);
-                let cols = ui.button("Columns").on_hover_text("Which of the 19 columns the table shows. All of them are always in the detail of the row");
+                let gave_way = if self.view == View::Timeline { self.gave_way.clone() } else { Vec::new() };
+                let label = if gave_way.is_empty() { "Columns".to_string() } else { format!("Columns  \u{2212}{}", gave_way.len()) };
+                let tip = if gave_way.is_empty() {
+                    "Which of the 19 columns the table shows. All of them are always in the detail of the row".to_string()
+                } else {
+                    format!("Which of the 19 columns the table shows. {} chosen column(s) are not in the table now, for lack of room: {}. They are in the detail of the row; a wider window, or the detail closed (Enter), brings them back", gave_way.len(), gave_way.iter().map(|c| c.name()).collect::<Vec<_>>().join(", "))
+                };
+                let cols = ui.button(label).on_hover_text(tip);
                 egui::Popup::menu(&cols).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                    ui.set_min_width(190.0);
+                    ui.set_min_width(230.0);
                     ui.horizontal(|ui| {
                         if ui.button("All 19").clicked() {
                             self.columns = Col::ALL.to_vec();
                         }
-                        if ui.button("The usual").clicked() {
+                        if ui.button("The usual").on_hover_text("The usual columns, in the order of the file, at their usual widths").clicked() {
                             self.columns = DEFAULT_COLUMNS.to_vec();
+                            self.widths.clear();
                         }
                     });
                     ui.separator();
                     ui.checkbox(&mut self.hide_empty, "Leave out the empty ones").on_hover_text("A column with nothing in any row of this timeline (host, when the evidence named none; action, outside the change journal) is not shown");
+                    ui.checkbox(&mut self.fit, "Fit them to the window").on_hover_text("On: the table never moves sideways. When the window is too narrow for the columns chosen they get narrower, and then the ones that matter least leave the table (the time and the path never do). Off: every column chosen is in the table, which moves sideways when they do not fit");
                     ui.separator();
                     for c in Col::ALL {
                         let mut on = self.columns.contains(&c);
-                        let label = if self.hide_empty && on && self.column_empty(c) { format!("{}   (empty here)", c.name()) } else { c.name().to_string() };
+                        let label = if self.hide_empty && on && self.column_empty(c) {
+                            format!("{}   (empty here)", c.name())
+                        } else if on && gave_way.contains(&c) {
+                            format!("{}   (no room now)", c.name())
+                        } else {
+                            c.name().to_string()
+                        };
                         if ui.checkbox(&mut on, label).changed() {
                             if on {
+                                // in the order of the file while the others are; last otherwise
+                                let in_order = self.columns.is_sorted();
                                 self.columns.push(c);
-                                self.columns.sort();
+                                if in_order {
+                                    self.columns.sort();
+                                }
                             } else if self.columns.len() > 1 {
                                 self.columns.retain(|x| *x != c);
                             }
                         }
                     }
+                    ui.separator();
+                    ui.colored_label(theme::FAINT, "Drag the right edge of a column's name to size it;\nright click the name to move it or take it out.");
+                });
+                // the filters saved under a name for this timeline
+                let saved = self.saved_filters();
+                let label = if saved.is_empty() { "Saved".to_string() } else { format!("Saved  {}", saved.len()) };
+                let resp = ui.button(label).on_hover_text("Filters saved under a name for this timeline: the filter typed, the fast filters and the time range, together. Kept with what the window remembers of the timeline (--state says where); --use-filter NAME asks for one from the command line");
+                egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_min_width(300.0);
+                    let can_save = self.filtered() && self.events.is_empty() && self.expr_error.is_none() && self.time_error.is_none();
+                    if ui.add_enabled(can_save, egui::Button::new("Save the filter as...")).on_hover_text("Gives the filter as it stands a name. Nothing to save while every row is shown").clicked() {
+                        self.dialog = Some(dialogs::Dialog::FilterName(dialogs::FilterName { old: None, name: String::new(), error: None, focus: true }));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if saved.is_empty() {
+                        ui.colored_label(theme::FAINT, "No filter is saved for this timeline yet.");
+                    }
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for f in &saved {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.add(egui::Button::new(egui::RichText::new("delete").font(theme::sans(11.0)).color(theme::DIM)).frame(false)).on_hover_text("Deletes this saved filter. The rows and the marks are not touched").clicked() {
+                                        let _ = self.saved_op(FilterOp::Delete(f.name.clone()));
+                                    }
+                                    if ui.add(egui::Button::new(egui::RichText::new("rename").font(theme::sans(11.0)).color(theme::DIM)).frame(false)).clicked() {
+                                        self.dialog = Some(dialogs::Dialog::FilterName(dialogs::FilterName { old: Some(f.name.clone()), name: f.name.clone(), error: None, focus: true }));
+                                        ui.close();
+                                    }
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        if ui.add(egui::Button::new(short(&f.name, 34)).frame(false)).on_hover_text(format!("{}\nClick: narrow the rows with it", f.said())).clicked() {
+                                            actions.push(Action::UseSaved(f.name.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
                 });
             });
             ui.add_space(2.0);
@@ -1978,11 +2534,8 @@ fn window_options(start: &StartOptions) -> eframe::NativeOptions {
 
 /// Checks what the window was asked to open with, before anything is opened.
 pub fn check(start: &StartOptions) -> Result<()> {
-    match start.renderer.as_deref() {
-        None | Some("glow") | Some("software") | Some("picture") => {}
-        Some(other) => return Err(AllyError::window(ErrorCode::WindowBadRenderer, format!("--ui-renderer '{other}': glow (OpenGL), software (the CPU) or picture (no window: frames drawn in memory for --ui-shot)"))),
-    }
-    if start.renderer.as_deref() == Some("picture") && start.shot.is_none() {
+    let renderer = renderer_of(start.renderer.as_deref(), None)?;
+    if renderer == calm::Renderer::Picture && start.shot.is_none() {
         return Err(AllyError::window(ErrorCode::WindowPictureNeedsShot, "--ui-renderer picture opens no window: it needs --ui-shot <PNG> to have something to do"));
     }
     if start.shot.is_some() && !(1.0..=3.0).contains(&start.shot_scale) {
@@ -1996,33 +2549,77 @@ pub fn open_failed(e: String) -> AllyError {
     AllyError::window(ErrorCode::WindowOpenFailed, format!("the window could not be opened ({e}). On a host with no screen, --ui-renderer picture with --ui-shot draws it into a PNG"))
 }
 
+/// What draws the window, from `--ui-renderer` and, when it is not given, from the
+/// environment (`ALLYMACB_UI_RENDERER`, what the command started again after OpenGL failed
+/// is told). A name that is not a renderer is refused.
+pub fn renderer_of(option: Option<&str>, env: Option<&str>) -> Result<calm::Renderer> {
+    let asked = calm::renderer_asked(option, env);
+    calm::renderer_named(&asked).ok_or_else(|| {
+        let from = if option.is_some() { "--ui-renderer".to_string() } else { calm::renderer_env() };
+        AllyError::window(ErrorCode::WindowBadRenderer, format!("{from} '{asked}': glow (OpenGL), software (the CPU) or picture (no window: frames drawn in memory for --ui-shot)"))
+    })
+}
+
 /// Opens the window and stays in it until it is closed.
+///
+/// With nothing asked, the machine decides: the CPU draws on a remote desktop and where
+/// there is no GPU driver (`softwin::should_draw_on_cpu`), OpenGL elsewhere. When OpenGL
+/// cannot open the window, one line says so (`ERR_WINDOW_FELL_BACK_15013`) and the same
+/// command is started again drawn by the CPU; this process waits for it and ends with its
+/// exit code. (A process has one window-system loop for its whole life: the CPU's window
+/// cannot open in the process whose attempt with OpenGL made one.)
 pub fn run(start: StartOptions) -> Result<()> {
     check(&start)?;
     let failed = open_failed;
+    let renderer = renderer_of(start.renderer.as_deref(), std::env::var(calm::renderer_env()).ok().as_deref())?;
+    let fell_back = std::env::var_os(calm::fell_back_env()).is_some();
     let software = |why: &str, start: StartOptions| {
         let ctx = egui::Context::default();
         let name = format!("the CPU ({}, {why})", softwin::simd_name());
         let options = window_options(&start);
-        let app = App::new(&ctx, name, start);
+        let app = App::new(&ctx, name, StartOptions { on_cpu: true, ..start });
         softwin::run(options.viewport, ctx, app)
     };
-    let gpu = |start: StartOptions| eframe::run_native("allymacb", window_options(&start), Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, "OpenGL".to_string(), start))))).map_err(|e| e.to_string());
-    match start.renderer.as_deref().unwrap_or("") {
-        "glow" => gpu(start).map_err(failed),
-        "software" => software("asked for", start).map_err(failed),
-        "picture" => picture(start),
-        _ => {
+    // whether OpenGL got as far as making the window: after that a failure is not a missing driver
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let gpu = |start: StartOptions| {
+        let opened = opened.clone();
+        eframe::run_native(
+            "allymacb",
+            window_options(&start),
+            Box::new(move |cc| {
+                opened.set(true);
+                Ok(Box::new(App::new(&cc.egui_ctx, "OpenGL".to_string(), start)))
+            }),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let gave_up = |text: String| AllyError::window(ErrorCode::WindowOpenFailed, text);
+    match renderer {
+        calm::Renderer::OpenGl => gpu(start).map_err(|e| match calm::after_opengl_failed(&e, true, opened.get(), fell_back) {
+            calm::AfterOpenGl::GiveUp(t) | calm::AfterOpenGl::StartAgain(t) => gave_up(t),
+        }),
+        calm::Renderer::Cpu => software(if fell_back { "OpenGL could not open the window" } else { "asked for" }, start).map_err(failed),
+        calm::Renderer::Picture => picture(start),
+        calm::Renderer::Auto => {
             let (on_cpu, why) = softwin::should_draw_on_cpu();
             if on_cpu {
                 return software(&why, start).map_err(failed);
             }
-            match gpu(start.clone()) {
-                Ok(()) => Ok(()),
-                // OpenGL could not open the window (a server, a VM without a GPU): the CPU can
-                Err(e) => {
-                    eprintln!("[*] OpenGL could not open the window ({e}); drawn by the CPU instead");
-                    software("OpenGL could not open the window", start).map_err(failed)
+            let Err(e) = gpu(start) else { return Ok(()) };
+            // OpenGL could not open the window (a server, a VM without a GPU): the CPU can,
+            // in a process of its own
+            match calm::after_opengl_failed(&e, false, opened.get(), fell_back) {
+                calm::AfterOpenGl::GiveUp(t) => Err(gave_up(t)),
+                calm::AfterOpenGl::StartAgain(line) => {
+                    eprintln!("[!] [{}] {line}", ErrorCode::WindowFellBack);
+                    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+                    match calm::start_again(std::env::current_exe(), &args) {
+                        calm::Ended::Well => Ok(()),
+                        // the exit code of this command is the one of the window that was drawn
+                        calm::Ended::Code(code) => std::process::exit(code),
+                        calm::Ended::Failed(t) => Err(AllyError::window(ErrorCode::WindowStartAgain, format!("{t}. --ui-renderer software asks for the CPU from the start"))),
+                    }
                 }
             }
         }
@@ -2048,7 +2645,7 @@ pub fn picture_within(start: StartOptions, limit: std::time::Duration) -> Result
     let size = vec2(sw, sh);
     let (w, h) = ((size.x * scale).round() as usize, (size.y * scale).round() as usize);
     let ctx = egui::Context::default();
-    let mut app = App::new(&ctx, format!("the CPU, no screen ({})", softwin::simd_name()), start);
+    let mut app = App::new(&ctx, format!("the CPU, no screen ({})", softwin::simd_name()), StartOptions { on_cpu: true, ..start });
     let mut render = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
     let fill = ctx.global_style().visuals.panel_fill;
     let mut pixels = vec![[fill.r(), fill.g(), fill.b(), 255]; w * h];

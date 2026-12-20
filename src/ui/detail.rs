@@ -42,12 +42,42 @@ fn verdict_buttons(app: &App, ui: &mut egui::Ui, current: Option<&str>, actions:
     });
 }
 
+/// The narrowest the detail is made.
+pub const LEAST: f32 = 300.0;
+
+/// The widest the detail is made in a window `window` wide: the table keeps the rest.
+pub fn most_in(window: f32) -> f32 {
+    (window * 0.6).max(LEAST)
+}
+
+/// The width of the detail in a room `room` wide: the one given by hand, within what the
+/// window allows, or 28 % of the room (330 to 520 points).
+pub fn width_in(room: f32, by_hand: Option<f32>) -> f32 {
+    match by_hand {
+        Some(w) => w.clamp(LEAST, most_in(room)),
+        None => (room * 0.28).clamp(330.0, 520.0),
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let Some(row) = app.cursor.filter(|c| (*c as usize) < app.t.rows.len()) else { return };
     let t = app.t.clone();
     let r = t.rows[row as usize];
-    let width = (ui.available_width() * 0.28).clamp(330.0, 520.0);
+    let width = width_in(ui.available_width(), app.detail_width);
     egui::Panel::right("detail").exact_size(width).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(theme::INK).inner_margin(egui::Margin { left: 0, right: 14, top: 2, bottom: 6 })).show(ui, |ui| {
+        // the left edge is dragged to size the panel; a double click gives it its usual width
+        let whole = ui.max_rect();
+        let edge = egui::Rect::from_min_max(egui::pos2(whole.left() - 8.0, whole.top()), egui::pos2(whole.left() + 2.0, whole.bottom()));
+        let grip = ui.interact(edge, egui::Id::unique("detail_edge"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if grip.dragged() {
+            app.detail_width = Some((width - grip.drag_delta().x).clamp(LEAST, most_in(whole.right() + 14.0)));
+        }
+        if grip.double_clicked() {
+            app.detail_width = None;
+        }
+        if grip.hovered() || grip.dragged() {
+            ui.painter().line_segment([egui::pos2(whole.left() - 3.0, whole.top() + 8.0), egui::pos2(whole.left() - 3.0, whole.bottom() - 8.0)], Stroke::new(1.0, if grip.dragged() { theme::ACCENT } else { theme::DIM }));
+        }
         egui::Frame::new().fill(theme::PANEL).corner_radius(8.0).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
             ui.set_min_height(ui.available_height());
             ui.set_width(ui.available_width());

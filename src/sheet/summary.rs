@@ -339,9 +339,15 @@ pub fn findings(t: &Table, rows: &[u32]) -> Vec<Finding> {
 /// Reads the hunt's own table (`--hunt-out`) and puts what it says on the findings it has
 /// a record of (same volume, same `meta`). How many findings it spoke of comes back.
 pub fn read_hunt_table(path: &Path, findings: &mut [Finding]) -> Result<usize> {
+    let file = std::fs::File::open(path).map_err(|e| AllyError::table(ErrorCode::HuntTableInvalid, path, format!("cannot be opened ({e})")))?;
+    read_hunt_from(path, file, findings)
+}
+
+/// [`read_hunt_table`] from the text of the table, wherever it was kept (`path` names the
+/// place in what is said of it).
+pub fn read_hunt_from(path: &Path, src: impl std::io::Read, findings: &mut [Finding]) -> Result<usize> {
     let invalid = |why: String| AllyError::table(ErrorCode::HuntTableInvalid, path, why);
-    let file = std::fs::File::open(path).map_err(|e| invalid(format!("cannot be opened ({e})")))?;
-    let mut recs = Records::new(file);
+    let mut recs = Records::new(src);
     let io = |e: std::io::Error| AllyError::table(ErrorCode::TableReadFailed, path, format!("reading failed ({e})"));
     let mut fields = Vec::new();
     let mut names: Vec<String> = Vec::new();

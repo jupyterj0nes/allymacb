@@ -3,7 +3,7 @@
 `allymacb --ui` opens a window on timelines allymacb wrote before. It reads no evidence: write the timeline first, then open it.
 
 ```
-allymacb -f disk.E01 --investigation-from 2026-11-01 -o timeline.csv --hunt-out timeline.hunt.csv
+allymacb -f disk.E01 --investigation-from 2026-11-01 -o timeline.csv
 allymacb --ui --ui-timeline timeline.csv
 ```
 
@@ -11,7 +11,7 @@ A filesystem timeline is millions of rows, and the answer is a few hundred of th
 
 Everything the window does can be done from the command line with no window: see [The same from the command line](#the-same-from-the-command-line).
 
-Contents: [Opening](#opening) · [The strip](#the-strip-rows-over-time) · [Timeline](#timeline) · [Filters](#filters) · [Detail, verdict and note](#detail-verdict-and-note) · [Hunt](#hunt) · [Folders](#folders) · [Keys](#keys) · [agentc00pr](#agentc00pr) · [Options](#options) · [The same from the command line](#the-same-from-the-command-line) · [Pictures and hosts with no screen](#pictures-and-hosts-with-no-screen) · [Large timelines](#large-timelines) · [When something fails](#when-something-fails)
+Contents: [Opening](#opening) · [The strip](#the-strip-rows-over-time) · [Timeline](#timeline) · [Filters](#filters) · [Detail, verdict and note](#detail-verdict-and-note) · [Hunt](#hunt) · [Folders](#folders) · [Keys](#keys) · [agentc00pr](#agentc00pr) · [What is remembered](#what-is-remembered) · [Saved filters](#saved-filters) · [Options](#options) · [The same from the command line](#the-same-from-the-command-line) · [Pictures and hosts with no screen](#pictures-and-hosts-with-no-screen) · [How the window is drawn](#how-the-window-is-drawn) · [Large timelines](#large-timelines) · [When something fails](#when-something-fails)
 
 ## Opening
 
@@ -43,6 +43,8 @@ Above every view. Each bar is the rows that pass the filters in a slice of time;
 Every row, in time order, oldest first. A click on the `time_created` header turns the order.
 
 - The columns are the columns of the CSV, in its order and under its names. The table opens with `time_created, host, action, type, source, size, deleted, file_name, hunt, hunt_score, verdict, notes`; **Columns** chooses among the 19. A column with nothing in any row of this timeline (`host` when the evidence named none, `action` outside the change journal) is left out until asked for.
+- **The columns fit the table.** When the window is too narrow for all of them (1280 points wide with the detail open leaves the table about 880), the columns first get narrower, down to the width where each can still be read, and then the ones that say least leave the table: `source` first, then `action`, `hunt_score`, `deleted`, `host`, `notes`, `size`. `time_created`, `file_name`, `type`, `hunt` and `verdict` never leave, and `file_name` keeps at least 320 points. The button says how many gave way (`Columns −3`) and its menu names them; they come back when there is room (a wider window, the detail closed). Nothing is lost: the detail shows every field of the row. **Fit them to the window** in that menu, unticked, keeps every column at its width and lets the table move sideways instead.
+- Drag the right edge of a column name to size it; a column sized by hand keeps that width and does not give way. Double click the edge for its usual width. Right click a column name: move it left or right, its usual width, take it out. **The usual** in the Columns menu puts back the usual columns, order and widths.
 - `type` shows the four letters each in its colour: **m** modified (green), **a** accessed (blue), **c** changed (amber), **b** born (coral).
 - `file_name` shows the folder faintly and the name plainly; what allymacb adds after a path (`($FILE_NAME)`, a stream, `(carved @0x…)`) follows faintly.
 - A row the hunt flagged has a bar at its left and a tint: pink for `significant`, yellow for `candidate`.
@@ -106,7 +108,7 @@ Marks are written into the timeline through a temporary file beside it that then
 The records the hunt flagged (`hunt` is `significant` or `candidate`), one line a record, the strongest first: rank, how rare it is, the path, why it is unusual, when, and how many of its rows are flagged. A row of the timeline is one timestamp; a finding is one file with all of them.
 
 - **all / significant / candidate** and the **rules** that fired narrow the list.
-- Click a finding for its detail at the right; with the hunt's own table (`--ui-hunt`, or `<name>.hunt.csv` beside the timeline) it also carries its rank, p, q, signature and evidence there.
+- Click a finding for its detail at the right; with the hunt's own table (kept with the timeline by the run that wrote it, or given with `--ui-hunt`) it also carries its rank, p, q, signature and evidence there.
 - **Enter**, a double click, or **Show its rows in the timeline** goes to the Timeline with the filter set to that record (`meta=… volume=… host=…`): every row of the file, flagged or not.
 
 A timeline written without `--investigation-from` has no findings: the view says how to write one with them. [hunt.md](hunt.md) says what the hunt measures.
@@ -160,6 +162,65 @@ TIME,UID,VOLUME,HOST,ACTION,FILE_NAME
 
 CSV quoting; an empty field asks nothing; the time is compared to the digits given (a time to the second names every row of that second). The rows named are the only ones shown, with a chip above the table to see all the rest. If none of them is in the timeline opened, the window says so (`ERR_AGENT_NO_ROWS_14011`) instead of showing an empty table.
 
+## What is remembered
+
+The window opens a timeline as it was left: the view, the text of the filter box and the fast filters, the time range and the span of the strip, the order, the columns (which, in what order, how wide), whether the detail is open and how wide, the row picked, the saved filters, and the case of agentc00pr the timeline was taken to. Each is written a moment after it changes, on a thread of its own: the window never waits for the disk.
+
+**Where.** One file, and which one depends on where the timeline is:
+
+| The timeline is | What allymacb keeps of it is in |
+|---|---|
+| in no case of agentc00pr (no folder above it holds a `case.json`) | `BASE.allymacb` next to it: `WS01.csv` → `WS01.allymacb` |
+| inside a case (a folder above it holds `case.json`; the nearest one counts) | the `case.agentc00pr` of that case, under `timelines` → the path of the timeline from the case → `allymacb`. Nothing is written next to the timeline. |
+
+`allymacb --state WS01.csv` says which of the two, why, and what is in it:
+
+```
+$ allymacb --state WS01.csv
+Kept in: WS01.allymacb (the timeline is in no agentc00pr case: no folder above it holds a case.json; allymacb's own file, next to the timeline)
+  filters        2 saved filter(s): births in temp, the night
+  hunt           the hunt's own table: 1204 record(s) measured (41870 bytes packed)
+  timeline       the timeline it is of: WS01.csv
+  window         how the window was left: view hunt, filter `path:temp`, 12 column(s), the detail open
+Size: 43512 bytes in WS01.allymacb
+```
+
+- **The file is made only when there is something to remember.** A timeline opened and closed with nothing changed leaves no file. A window brought back to how a new one opens (no filter, the usual columns) takes its part out of the file.
+- **What the command line gives wins.** `--ui-filter`, `--ui-from`, `--ui-to`, `--ui-view`, `--ui-columns`, `--ui-newest-first`, `--ui-row`, `--folders-depth` and rows named by agentc00pr (`--ui-event`) each take the place of the remembered one; the rest is put back. `--ui-fresh` puts nothing back.
+- **The file is JSON**, written whole through a temporary file that takes its place, with a lock on it while it is read and written, so two programs (two windows, a window and a command line, allymacb and agentc00pr) do not lose each other's changes. Keys allymacb does not know, at any depth, are written back as they were found. Inside `case.agentc00pr` allymacb reads and writes only its own object of its own timeline; `case.json` is never written.
+- **A file that does not read is never written over** (`ERR_STATE_CORRUPT_17001`): the window says so, works, and remembers nothing until the file is repaired or removed. A folder that cannot be written is `ERR_STATE_WRITE_17002`; a file held by another program for more than 5 seconds is `ERR_STATE_BUSY_17004`; a network share that gives no file locks is said once (`ERR_STATE_NO_LOCK_17009`) and written without one.
+- **Two timelines that would share a name**: `WS01.csv` and `WS01.allymacb.csv` both ask for `WS01.allymacb`. The file names its timeline in a `"timeline"` key; the second one takes `WS01.allymacb.allymacb`.
+- **Pictures write nothing.** `--ui-shot` reads what is remembered and never changes it.
+
+**The hunt's table.** A run with `--investigation-from` and `-o timeline.csv` keeps the hunt's own table (the one `--hunt-out` writes: rank, p, q, signature, evidence of each record tested) with the timeline, so the Hunt view and `--findings-out` have it without naming a second file: outside a case, packed inside `BASE.allymacb`; inside a case, in `cache/allymacb/<path of the timeline>.json` of the case, because megabytes do not belong in the file every tool reads. It is a table that can be worked out again: the same run produces it. It is kept together with the number of rows of the timeline and a hash of the columns it was worked out from (`time_created`, `meta`, `file_name`); when the timeline no longer matches, the table is not used and the window says so (`ERR_STATE_STALE_17006`). Verdicts and notes are not in that hash: marking rows does not make the table stale. `--hunt-out` still writes the CSV where asked. A `NAME.hunt.csv` an older version left beside the timeline is read as before; the first time the window opens that timeline it is copied into the one file, read back to check it, and then removed.
+
+| To get | Command |
+|---|---|
+| Where it is kept, why, what it holds | `allymacb --state WS01.csv` |
+| One part as JSON (`window`, `filters`, `agentc00pr`, `hunt`, any other key, or `all`) | `allymacb --state WS01.csv --state-part window` |
+| The hunt's table as the CSV `--hunt-out` wrote | `allymacb --state WS01.csv --state-part hunt-table --state-out hunt.csv` |
+
+`--state-out` writes to a file and not to standard output; it does not write over a file that exists. `--state` reads only that file (and the cache of the table): the timeline is not loaded, so it answers at once on a timeline of any size.
+
+## Saved filters
+
+A filter you come back to (the text of the filter box, the fast filters and the time range together) is saved under a name for its timeline, in the same file. **Saved** in the filter bar: *Save this filter as…* asks for a name; each saved filter is listed there with what it asks, and a click applies it in the place of the filters in force; *Rename…* and *Delete* are beside each one.
+
+- A name is one line of up to 80 characters; capital letters do not tell two names apart (`Births` and `births` are the same filter). Saving under a name that exists writes over it.
+- The fast filters are saved as text: `macb:b`, `host=WS01`, `deleted:no`. Applied, they are in the filter box, where they can be edited.
+- A saved filter with nothing in it is refused (`ERR_STATE_FILTER_EMPTY_17013`): every row passing is not a filter.
+- Up to 200 for a timeline.
+
+| In the window | On the command line |
+|---|---|
+| Saved > Save this filter as… | `allymacb --state WS01.csv --save-filter "births in temp" --ui-filter "temp macb:b" --ui-from "2026-11-03 14:00"` |
+| The Saved menu | `allymacb --state WS01.csv --list-filters` (one a line: name, filter, from, to, separated by tabs) |
+| A click on a saved filter | `--use-filter "births in temp"` with `--ui` or with any table: `allymacb --ui-timeline WS01.csv --use-filter "births in temp" --filter-out births.csv` |
+| Rename… | `allymacb --state WS01.csv --rename-filter "births in temp=temp, 3rd"` |
+| Delete | `allymacb --state WS01.csv --delete-filter "temp, 3rd"` |
+
+With `--use-filter`, more `--ui-filter` text narrows further, and a `--ui-from` or `--ui-to` given takes the place of the saved one. A name that is not saved is `ERR_STATE_FILTER_NOT_FOUND_17012`, and the message lists the names there are.
+
 ## Options
 
 Window options need `--ui`. The ones marked *both* also narrow the tables written with no window.
@@ -168,7 +229,7 @@ Window options need `--ui`. The ones marked *both* also narrow the tables writte
 |---|---|
 | `--ui` | Open the window. Cannot go with `-f`, `-d`, `-u`, `-o` or any option that reads evidence. |
 | `--ui-timeline <CSV>` | A timeline to open; repeat for several. *both* |
-| `--ui-hunt <CSV>` | The hunt's own table (`--hunt-out`): rank, p, q and signature of each finding. Without it, `<name>.hunt.csv` beside the first timeline is read when it is there. *both* |
+| `--ui-hunt <CSV>` | The hunt's own table (`--hunt-out`): rank, p, q and signature of each finding. Without it, the table kept with the first timeline is read (see [What is remembered](#what-is-remembered)), or a `<name>.hunt.csv` an older version left beside it. *both* |
 | `--ui-view <VIEW>` | `timeline` (default), `hunt` or `folders`. |
 | `--ui-from <TIME>`, `--ui-to <TIME>` | The time range, UTC: `YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]` or RFC 3339. The end is included. *both* |
 | `--ui-filter <FILTER>` | The text of the filter box; repeatable. *both* |
@@ -179,7 +240,10 @@ Window options need `--ui`. The ones marked *both* also narrow the tables writte
 | `--ui-newest-first` | The newest row at the top. |
 | `--ui-agentc00pr` | Open on the dialog that takes the timeline to agentc00pr. |
 | `--ui-keys` | Open on the list of keys. |
-| `--ui-renderer <NAME>` | `glow` (OpenGL), `software` (the CPU) or `picture` (no window). Chosen by itself when not given. |
+| `--ui-renderer <NAME>` | `glow` (OpenGL), `software` (the CPU) or `picture` (no window). Chosen by itself when not given. The environment variable `ALLYMACB_UI_RENDERER` says the same when the option is not given. |
+| `--ui-motion` | Keep the effects (the fade of a tip, the slide of a menu) when the CPU draws the window. See [How the window is drawn](#how-the-window-is-drawn). |
+| `--ui-fresh` | Open as if the timeline had never been opened: nothing remembered is put back. What is remembered stays in its file until something is changed in the window. |
+| `--use-filter <NAME>` | Narrow the rows with a filter saved under this name for the first timeline. *both* |
 | `--ui-shot <PNG>` | Write a picture of the window once everything has opened, and close. |
 | `--ui-shot-after <SECONDS>` | Wait before the picture (0.4). |
 | `--ui-shot-scale <N>` | Pixels for each point, 1 to 3. |
@@ -200,6 +264,8 @@ Each of these works on `--ui-timeline` with the same `--ui-from`, `--ui-to`, `--
 | A verdict on the rows picked | `--mark confirmed\|suspicious\|benign\|none` on the rows the filters leave |
 | A note | `--note "text"` (an empty text takes it off) |
 | The agentc00pr button | `--to-agentc00pr <FOLDER>` (`--agentc00pr-name <NAME>` for a new case) |
+| A saved filter | `--use-filter <NAME>`; `--state <CSV>` with `--save-filter`, `--list-filters`, `--rename-filter`, `--delete-filter` ([Saved filters](#saved-filters)) |
+| What is remembered of the timeline | `--state <CSV>`, `--state-part <NAME>`, `--state-out <FILE>` ([What is remembered](#what-is-remembered)) |
 
 ```
 # the births of the afternoon in Temp, as a CSV
@@ -227,11 +293,22 @@ Exit codes of these runs: 0 done; 1 a mistake in what was asked (an option, a fi
 allymacb --ui --ui-timeline t.csv --ui-view hunt --ui-renderer picture --ui-shot hunt.png --ui-shot-size 1920x1080 --ui-shot-scale 2
 ```
 
-With a screen, the window is drawn with OpenGL; where OpenGL cannot open one (a VM without a GPU, some remote desktops) the CPU draws it instead, and the status line says which. `--ui-renderer software` asks for the CPU.
+## How the window is drawn
+
+**OpenGL, or the CPU.** With a screen, the window is drawn with OpenGL. Where there is no graphics card to speak of (a VM without a GPU, a remote desktop session), allymacb draws with the CPU from the start. Where OpenGL was tried and could not open the window, allymacb says so in one line (`ERR_WINDOW_FELL_BACK_15013`), starts the same command again with `ALLYMACB_UI_RENDERER=software` in its environment, waits for it, and ends with its exit code; the command started again does not try a third time. The status line says which of the two draws. `--ui-renderer software` asks for the CPU, `--ui-renderer glow` for OpenGL and nothing else.
+
+**A window left alone draws nothing.** A frame is drawn when something changes: a key, the mouse, rows arriving. With a timeline open and nothing under way, the window asks for no frame at all and uses no processor. While something is under way (a timeline being read, a filter narrowing the rows, marks being written) it draws ten times a second to show the progress; behind another window, twice a second. A window that does not have the focus does not look at the files either: whether another program wrote the timeline is checked when the window is used, not on a timer.
+
+**Effects.** With OpenGL the small effects (a tip fading in, a menu sliding open, a scroll that eases) are on. Drawn by the CPU they are off: each step of an effect is a whole frame worked out by the processor, and a click should be answered by one frame, not by ten. `--ui-motion` keeps them on. Whatever draws, when 24 frames in a row each take more than 80 ms the effects are turned off, once, and a line across the window says so (`ERR_WINDOW_SLOW_FRAMES_15014`, a warning); with `--ui-motion` they stay on.
+
+**The cost of a frame does not depend on the size of the timeline**: only the rows in sight are drawn (about 40), and no frame goes over the others.
+
+**Threads.** Reading and filtering use the processors of the machine less one, which is left to the window so it answers while a timeline of millions of rows is read. `--threads N` asks for a number.
 
 ## Large timelines
 
 - A timeline is read once into memory: about 110 bytes a row plus its path. Ten million rows take around two gigabytes.
+- **The memory is checked before a large timeline is read.** When the files add up to 64 MB or more, allymacb asks the system how much memory is free and refuses to start when the timelines would need more (1.5 bytes of memory for each byte of CSV): `ERR_TABLE_MEMORY_11019`, with the three figures (`the timelines are 9.3 GB and would take about 14.0 GB of memory; 6.1 GB are free`). Nothing is read, so the machine does not start to swap. Narrow the timeline first (`--filter-out` with a time range writes a smaller one) or close what holds the memory. `ALLYMACB_UI_MEMORY_CHECK=off` in the environment reads whatever the memory; a size (`ALLYMACB_UI_MEMORY_CHECK=8g`) is taken as the free memory in the place of what the system says.
 - Reading, filtering, the strip and the folders run on other threads. A frame draws the rows in sight and goes over no others.
 - A filter typed is asked for when the typing stops. A change of time range is instant: the rows are in time order, so a range is two searches.
 - One table holds 4,294,967,294 rows at most; `--ui-max-rows` sets a lower limit.
@@ -240,6 +317,6 @@ With a screen, the window is drawn with OpenGL; where OpenGL cannot open one (a 
 
 Every failure says what happened with a code (`[ERR_…]`), in a line across the window or on standard error, and where there is one, the way out as a button: **Read it again** when another program wrote the timeline, **Save again** when a write of marks failed (the marks are kept in the window meanwhile and the status line counts them as not saved).
 
-The codes of the window and of the tables are E11001 to E16004, listed with their meaning in [output.md](output.md#error-codes).
+The codes of the window, of the tables and of what is remembered are E11001 to E17013, listed with their meaning in [output.md](output.md#error-codes).
 
 A build without the window (`cargo build --no-default-features`) keeps every command-line option of this page; `--ui` says `ERR_WINDOW_NOT_BUILT_15001`.

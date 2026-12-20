@@ -20,6 +20,24 @@ pub enum Plan {
     Tables(Box<Ask>),
     /// The timelines, to a case of agentc00pr.
     Agent { folder: PathBuf, name: Option<String>, timelines: Vec<PathBuf> },
+    /// What is remembered of a timeline: said, written out, or its saved filters changed.
+    State(Box<StateAsk>),
+}
+
+/// What was asked of what is remembered of a timeline (`--state`).
+#[derive(Debug, Default, Clone)]
+pub struct StateAsk {
+    pub timeline: PathBuf,
+    pub part: Option<String>,
+    pub out: Option<PathBuf>,
+    pub list_filters: bool,
+    pub save_filter: Option<String>,
+    pub rename_filter: Option<String>,
+    pub delete_filter: Option<String>,
+    pub add: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub filters: Vec<String>,
 }
 
 /// The options of the window, as given.
@@ -45,6 +63,9 @@ pub struct WindowAsk {
     pub shot_after: Option<f64>,
     pub shot_scale: Option<f32>,
     pub shot_size: Option<String>,
+    pub motion: bool,
+    pub fresh: bool,
+    pub use_filter: Option<String>,
 }
 
 /// The options given that only the window takes.
@@ -66,6 +87,26 @@ fn window_only(cli: &Cli) -> Vec<&'static str> {
     add(cli.ui_shot_after.is_some(), "--ui-shot-after");
     add(cli.ui_shot_scale.is_some(), "--ui-shot-scale");
     add(cli.ui_shot_size.is_some(), "--ui-shot-size");
+    add(cli.ui_motion, "--ui-motion");
+    add(cli.ui_fresh, "--ui-fresh");
+    given
+}
+
+/// The options given that go with `--state`.
+fn state_options(cli: &Cli) -> Vec<&'static str> {
+    let mut given = Vec::new();
+    let mut add = |on: bool, name: &'static str| {
+        if on {
+            given.push(name);
+        }
+    };
+    add(cli.state_part.is_some(), "--state-part");
+    add(cli.state_out.is_some(), "--state-out");
+    add(cli.list_filters, "--list-filters");
+    add(cli.save_filter.is_some(), "--save-filter");
+    add(cli.rename_filter.is_some(), "--rename-filter");
+    add(cli.delete_filter.is_some(), "--delete-filter");
+    add(cli.state_add.is_some(), "--state-add");
     given
 }
 
@@ -106,6 +147,7 @@ fn row_options(cli: &Cli) -> Vec<&'static str> {
     add(cli.ui_events_file.is_some(), "--ui-events-file");
     add(cli.ui_max_rows.is_some(), "--ui-max-rows");
     add(cli.folders_depth.is_some(), "--folders-depth");
+    add(cli.use_filter.is_some(), "--use-filter");
     given
 }
 
@@ -138,6 +180,46 @@ fn conflict(what: &str, with: &[&str], why: &str) -> AllyError {
 pub fn plan(cli: &Cli) -> Result<Plan> {
     let (window, tables, rows, evidence) = (window_only(cli), table_options(cli), row_options(cli), evidence_options(cli));
     let agent = cli.to_agentc00pr.is_some();
+    let state = state_options(cli);
+    let options = |why: String| AllyError::state(ErrorCode::StateOptions, why);
+    if let Some(timeline) = &cli.state {
+        let mut others: Vec<&str> = Vec::new();
+        if cli.ui {
+            others.push("--ui");
+        }
+        if agent {
+            others.push("--to-agentc00pr");
+        }
+        others.extend(window.iter().chain(tables.iter()).chain(evidence.iter()).copied());
+        // the filter options say what --save-filter saves; the rest ask for rows, and no row is read
+        others.extend(rows.iter().copied().filter(|o| !(cli.save_filter.is_some() && ["--ui-filter", "--ui-from", "--ui-to"].contains(o))));
+        if !others.is_empty() {
+            return Err(options(format!("--state cannot go with {}: it says what is remembered of one timeline (--state <CSV>) and reads neither rows nor evidence{}", others.join(", "), if cli.save_filter.is_none() && others.iter().any(|o| o.starts_with("--ui-f") || *o == "--ui-to") { ". --ui-filter, --ui-from and --ui-to go with it only to say what --save-filter saves" } else { "" })));
+        }
+        let actions: Vec<&str> = state.iter().copied().filter(|o| *o != "--state-out").collect();
+        if actions.len() > 1 {
+            return Err(options(format!("{} were given together: one of them at a time", actions.join(", "))));
+        }
+        if cli.state_out.is_some() && cli.state_part.is_none() {
+            return Err(options("--state-out says where --state-part is written: it needs --state-part <NAME>".to_string()));
+        }
+        return Ok(Plan::State(Box::new(StateAsk {
+            timeline: timeline.clone(),
+            part: cli.state_part.clone(),
+            out: cli.state_out.clone(),
+            list_filters: cli.list_filters,
+            save_filter: cli.save_filter.clone(),
+            rename_filter: cli.rename_filter.clone(),
+            delete_filter: cli.delete_filter.clone(),
+            add: cli.state_add.clone(),
+            from: cli.ui_from.clone(),
+            to: cli.ui_to.clone(),
+            filters: cli.ui_filter.clone(),
+        })));
+    }
+    if !state.is_empty() {
+        return Err(options(format!("{} works on what is remembered of a timeline: it needs --state <CSV>, the timeline", state.join(", "))));
+    }
     if !cli.ui && !agent && tables.is_empty() {
         if !window.is_empty() {
             return Err(AllyError::window(ErrorCode::WindowOptionNeedsUi, format!("{} is an option of the window: it needs --ui", window.join(", "))));
@@ -191,6 +273,9 @@ pub fn plan(cli: &Cli) -> Result<Plan> {
             shot_after: cli.ui_shot_after,
             shot_scale: cli.ui_shot_scale,
             shot_size: cli.ui_shot_size.clone(),
+            motion: cli.ui_motion,
+            fresh: cli.ui_fresh,
+            use_filter: cli.use_filter.clone(),
         })));
     }
     if !window.is_empty() {
@@ -228,6 +313,7 @@ pub fn plan(cli: &Cli) -> Result<Plan> {
         mark_all: cli.mark_all,
         mark_limit: cli.mark_limit,
         max_rows: cli.ui_max_rows,
+        use_filter: cli.use_filter.clone(),
     })))
 }
 
@@ -244,6 +330,14 @@ pub fn start_options(ask: &WindowAsk) -> Result<crate::ui::StartOptions> {
     // the filter is read here so that a mistake in it is said on the command line, with
     // its code, and not in a window that opens on nothing
     filter::Filter::from_args(ask.from.as_deref(), ask.to.as_deref(), &ask.filters, Vec::new())?;
+    // a saved filter asked for by name is read now, so that a name that is not saved is
+    // said here and not in a window that opens on every row
+    let (mut from, mut to, mut filters) = (ask.from.clone(), ask.to.clone(), ask.filters.clone());
+    if let Some(name) = &ask.use_filter {
+        let saved = ops::saved_filter(&ask.timelines, name)?;
+        ops::add_saved(&saved, &mut from, &mut to, &mut filters);
+        filter::Filter::from_args(from.as_deref(), to.as_deref(), &filters, Vec::new())?;
+    }
     let shot_given = ask.shot_after.is_some() || ask.shot_scale.is_some() || ask.shot_size.is_some();
     if shot_given && ask.shot.is_none() {
         return Err(AllyError::window(ErrorCode::WindowOptionNeedsUi, "--ui-shot-after, --ui-shot-scale and --ui-shot-size say how the picture is taken: they need --ui-shot <PNG>"));
@@ -257,9 +351,9 @@ pub fn start_options(ask: &WindowAsk) -> Result<crate::ui::StartOptions> {
         timelines: ask.timelines.clone(),
         hunt: ask.hunt.clone(),
         view,
-        from: ask.from.clone(),
-        to: ask.to.clone(),
-        filters: ask.filters.clone(),
+        from,
+        to,
+        filters,
         events,
         row: ask.row,
         columns,
@@ -273,6 +367,12 @@ pub fn start_options(ask: &WindowAsk) -> Result<crate::ui::StartOptions> {
         shot_after: ask.shot_after,
         shot_scale: ask.shot_scale.unwrap_or(1.0),
         shot_size,
+        motion: ask.motion,
+        fresh: ask.fresh,
+        on_cpu: false,
+        // an option given on the command line is what the window opens with, whatever
+        // was remembered of that part
+        given: ui::Given { view: ask.view.is_some(), filter: !ask.filters.is_empty() || ask.use_filter.is_some() || !ask.events.is_empty() || ask.events_file.is_some(), range: ask.from.is_some() || ask.to.is_some() || ask.use_filter.is_some(), columns: ask.columns.is_some(), order: ask.newest_first, row: ask.row.is_some(), folders_depth: ask.folders_depth.is_some() },
     };
     ui::check(&start)?;
     if ask.row == Some(0) {
@@ -293,7 +393,7 @@ pub fn start_options(ask: &WindowAsk) -> Result<crate::ui::StartOptions> {
     {
         return Err(AllyError::table(ErrorCode::HuntTableInvalid, h, "--ui-hunt: no such file. It is the table --hunt-out wrote"));
     }
-    if ask.timelines.is_empty() && (ask.hunt.is_some() || ask.row.is_some() || ask.from.is_some() || ask.to.is_some() || !ask.filters.is_empty() || !ask.events.is_empty() || ask.events_file.is_some()) {
+    if ask.timelines.is_empty() && (ask.hunt.is_some() || ask.row.is_some() || ask.from.is_some() || ask.to.is_some() || !ask.filters.is_empty() || !ask.events.is_empty() || ask.events_file.is_some() || ask.use_filter.is_some()) {
         return Err(AllyError::table(ErrorCode::TableNoneGiven, std::path::Path::new(""), "the options given say which rows of a timeline to show, and no timeline was given: add --ui-timeline <CSV>"));
     }
     // a picture needs a folder to be written in: said before the window is drawn
@@ -385,6 +485,9 @@ pub fn run(cli: &Cli) -> Option<u8> {
                     for w in &done.warnings {
                         eprintln!("[!] {w}");
                     }
+                    for w in &done.warnings_said {
+                        eprintln!("[!] {w}");
+                    }
                     if !cli.quiet {
                         for line in &done.said {
                             eprintln!("[+] {line}");
@@ -395,8 +498,29 @@ pub fn run(cli: &Cli) -> Option<u8> {
                 Err(e) => fail(e),
             }
         }
+        Plan::State(ask) => {
+            let stdout = std::io::stdout();
+            let mut out = Piped { to: std::io::BufWriter::new(stdout.lock()), closed: false };
+            match state(&ask, &mut out) {
+                Ok(said) => {
+                    use std::io::Write;
+                    let _ = out.flush();
+                    if !cli.quiet {
+                        for line in &said {
+                            eprintln!("[+] {line}");
+                        }
+                    }
+                    Some(0)
+                }
+                Err(e) => fail(e),
+            }
+        }
         Plan::Agent { folder, name, timelines } => match crate::sheet::agentlink::take(&folder.to_string_lossy(), name.as_deref(), &timelines) {
             Ok(said) => {
+                // the case the timelines were taken to is remembered with each of them
+                for t in &timelines {
+                    crate::sheet::ops::remember_case(t, &folder.to_string_lossy());
+                }
                 if !cli.quiet {
                     eprintln!("[+] {said}");
                 }
@@ -405,6 +529,110 @@ pub fn run(cli: &Cli) -> Option<u8> {
             Err(e) => fail(e),
         },
     }
+}
+
+/// Does what `--state` asks. What it answers goes to `out` (standard output); what it did
+/// comes back, to be said on standard error.
+pub fn state(ask: &StateAsk, out: &mut dyn std::io::Write) -> Result<Vec<String>> {
+    use crate::sheet::remember::{self, Saved};
+    use crate::sheet::{filter, hunttable, statefile};
+    let t = ask.timeline.as_path();
+    let written = |e: std::io::Error| AllyError::export(ErrorCode::ExportWriteFailed, std::path::Path::new("-"), format!("standard output could not be written ({e})"));
+    let problem = |p: remember::Problem| {
+        let code = match &p {
+            remember::Problem::Name(_) => ErrorCode::SavedFilterName,
+            remember::Problem::NotFound(_) => ErrorCode::SavedFilterNotFound,
+            remember::Problem::Empty(_) => ErrorCode::SavedFilterEmpty,
+        };
+        AllyError::state(code, p.text().to_string())
+    };
+    // one change of the saved filters, made on the list as the file has it at that moment
+    let change_filters = |with: &dyn Fn(&mut serde_json::Value) -> std::result::Result<String, remember::Problem>| -> Result<String> {
+        let said: std::cell::RefCell<Option<std::result::Result<String, remember::Problem>>> = std::cell::RefCell::new(None);
+        statefile::change(t, &|m| {
+            let mut v = m.remove(remember::FILTERS).unwrap_or(serde_json::Value::Null);
+            let before = v.clone();
+            let done = with(&mut v);
+            // (a change that was refused leaves the list as it was)
+            let keep = if done.is_ok() { v } else { before };
+            if !keep.is_null() {
+                m.insert(remember::FILTERS.to_string(), keep);
+            }
+            *said.borrow_mut() = Some(done);
+        })?;
+        match said.into_inner() {
+            Some(done) => done.map_err(problem),
+            None => Err(AllyError::state(ErrorCode::StateWrite, "the saved filters were not changed")),
+        }
+    };
+    if let Some(spec) = &ask.add {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let times = parts.get(2).and_then(|n| n.parse::<u64>().ok());
+        let (Some(tool), Some(key), Some(times)) = (parts.first().filter(|s| !s.is_empty()), parts.get(1).filter(|s| !s.is_empty()), times.filter(|_| parts.len() == 3)) else {
+            return Err(AllyError::state(ErrorCode::StateOptions, format!("--state-add '{spec}': TOOL:KEY:TIMES, as in allymacb:n:200")));
+        };
+        for _ in 0..times {
+            statefile::add_one(t, tool, key)?;
+        }
+        return Ok(vec![format!("{times} addition(s) to {key} of {tool} in {}", statefile::home_of(t))]);
+    }
+    if let Some(name) = &ask.save_filter {
+        let f = filter::Filter::from_args(ask.from.as_deref(), ask.to.as_deref(), &ask.filters, Vec::new())?;
+        let saved = Saved { name: name.clone(), filter: f.expr(), from: ask.from.clone().unwrap_or_default(), to: ask.to.clone().unwrap_or_default() };
+        let said = change_filters(&|v| remember::save(v, &saved).map(|over| format!("filter `{}` {}: {}", saved.name.trim(), if over { "written over" } else { "saved" }, saved.said())))?;
+        return Ok(vec![said, format!("kept in {}", statefile::home_of(t))]);
+    }
+    if let Some(spec) = &ask.rename_filter {
+        let Some((old, new)) = spec.split_once('=') else {
+            return Err(AllyError::state(ErrorCode::StateOptions, format!("--rename-filter '{spec}': OLD=NEW, the name it has and the name to give it")));
+        };
+        return Ok(vec![change_filters(&|v| remember::rename(v, old, new).map(|_| format!("filter `{}` is now `{}`", old.trim(), new.trim())))?]);
+    }
+    if let Some(name) = &ask.delete_filter {
+        return Ok(vec![change_filters(&|v| remember::delete(v, name).map(|_| format!("filter `{}` deleted", name.trim())))?]);
+    }
+    if ask.list_filters {
+        let all = remember::list(statefile::read_all(t)?.as_ref().and_then(|m| m.get(remember::FILTERS)));
+        for f in &all {
+            let cell = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            writeln!(out, "{}\t{}\t{}\t{}", cell(&f.name), cell(&f.filter), cell(&f.from), cell(&f.to)).map_err(written)?;
+        }
+        return Ok(vec![format!("{} saved filter(s) of {}", all.len(), t.display())]);
+    }
+    if let Some(part) = &ask.part {
+        let text = if part == "hunt-table" {
+            hunttable::text(t)?
+        } else {
+            let v = statefile::part(t, part)?;
+            let mut text = serde_json::to_string_pretty(&v).unwrap_or_default();
+            text.push('\n');
+            text
+        };
+        return match &ask.out {
+            None => {
+                out.write_all(text.as_bytes()).map_err(written)?;
+                Ok(Vec::new())
+            }
+            Some(file) => {
+                use std::io::Write;
+                let failed = |e: std::io::Error| AllyError::state(ErrorCode::StateOptions, format!("--state-out {}: {}", file.display(), if e.kind() == std::io::ErrorKind::AlreadyExists { "the file exists and is not written over: name a new one".to_string() } else { format!("cannot be written ({e})") }));
+                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(file).map_err(failed)?;
+                f.write_all(text.as_bytes()).map_err(failed)?;
+                Ok(vec![format!("`{}` of {} written to {} ({} bytes)", part, t.display(), file.display(), text.len())])
+            }
+        };
+    }
+    let lines = statefile::describe(t);
+    for line in &lines {
+        writeln!(out, "{line}").map_err(written)?;
+    }
+    if statefile::describes_an_error(&lines) {
+        // the line that says it is on standard output with the rest; the exit code says it too
+        let line = lines.iter().find(|l| l.starts_with('[')).cloned().unwrap_or_default();
+        let _ = out.flush();
+        return Err(AllyError::state(if line.contains(ErrorCode::StateOther.as_str()) { ErrorCode::StateOther } else { ErrorCode::StateCorrupt }, line.split_once("] ").map(|(_, t)| t.to_string()).unwrap_or(line)));
+    }
+    Ok(Vec::new())
 }
 
 #[cfg(test)]

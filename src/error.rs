@@ -78,6 +78,7 @@ pub enum ErrorCode {
     TableGivenTwice = 11016,
     TableNoneGiven = 11017,
     TableLoadCancelled = 11018,
+    TableMemory = 11019,
     FilterUnknownColumn = 12001,
     FilterUnterminatedQuote = 12002,
     FilterBadNumber = 12003,
@@ -126,10 +127,27 @@ pub enum ErrorCode {
     WindowOptionNeedsUi = 15010,
     WindowRowNotFound = 15011,
     WindowConflict = 15012,
+    WindowFellBack = 15013,
+    WindowSlowFrames = 15014,
+    WindowStartAgain = 15015,
     ExportWriteFailed = 16001,
     ExportOverInput = 16002,
     ExportBadBucket = 16003,
     ExportBadDepth = 16004,
+    // What allymacb keeps of a timeline, in one file (E17xxx, see docs/window.md)
+    StateCorrupt = 17001,
+    StateWrite = 17002,
+    StateAdopt = 17003,
+    StateBusy = 17004,
+    StatePart = 17005,
+    StateStale = 17006,
+    StateOther = 17007,
+    StateTable = 17008,
+    StateNoLock = 17009,
+    StateOptions = 17010,
+    SavedFilterName = 17011,
+    SavedFilterNotFound = 17012,
+    SavedFilterEmpty = 17013,
 }
 
 impl ErrorCode {
@@ -186,6 +204,7 @@ impl ErrorCode {
             ErrorCode::TableGivenTwice => "ERR_TABLE_GIVEN_TWICE_11016",
             ErrorCode::TableNoneGiven => "ERR_TABLE_NONE_GIVEN_11017",
             ErrorCode::TableLoadCancelled => "ERR_TABLE_LOAD_CANCELLED_11018",
+            ErrorCode::TableMemory => "ERR_TABLE_MEMORY_11019",
             ErrorCode::FilterUnknownColumn => "ERR_FILTER_UNKNOWN_COLUMN_12001",
             ErrorCode::FilterUnterminatedQuote => "ERR_FILTER_UNTERMINATED_QUOTE_12002",
             ErrorCode::FilterBadNumber => "ERR_FILTER_BAD_NUMBER_12003",
@@ -234,10 +253,26 @@ impl ErrorCode {
             ErrorCode::WindowOptionNeedsUi => "ERR_WINDOW_OPTION_NEEDS_UI_15010",
             ErrorCode::WindowRowNotFound => "ERR_WINDOW_ROW_NOT_FOUND_15011",
             ErrorCode::WindowConflict => "ERR_WINDOW_CONFLICT_15012",
+            ErrorCode::WindowFellBack => "ERR_WINDOW_FELL_BACK_15013",
+            ErrorCode::WindowSlowFrames => "ERR_WINDOW_SLOW_FRAMES_15014",
+            ErrorCode::WindowStartAgain => "ERR_WINDOW_START_AGAIN_15015",
             ErrorCode::ExportWriteFailed => "ERR_EXPORT_WRITE_16001",
             ErrorCode::ExportOverInput => "ERR_EXPORT_OVER_INPUT_16002",
             ErrorCode::ExportBadBucket => "ERR_EXPORT_BAD_BUCKET_16003",
             ErrorCode::ExportBadDepth => "ERR_EXPORT_BAD_DEPTH_16004",
+            ErrorCode::StateCorrupt => "ERR_STATE_CORRUPT_17001",
+            ErrorCode::StateWrite => "ERR_STATE_WRITE_17002",
+            ErrorCode::StateAdopt => "ERR_STATE_ADOPT_17003",
+            ErrorCode::StateBusy => "ERR_STATE_BUSY_17004",
+            ErrorCode::StatePart => "ERR_STATE_PART_17005",
+            ErrorCode::StateStale => "ERR_STATE_STALE_17006",
+            ErrorCode::StateOther => "ERR_STATE_OTHER_17007",
+            ErrorCode::StateTable => "ERR_STATE_TABLE_17008",
+            ErrorCode::StateNoLock => "ERR_STATE_NO_LOCK_17009",
+            ErrorCode::StateOptions => "ERR_STATE_OPTIONS_17010",
+            ErrorCode::SavedFilterName => "ERR_STATE_FILTER_NAME_17011",
+            ErrorCode::SavedFilterNotFound => "ERR_STATE_FILTER_NOT_FOUND_17012",
+            ErrorCode::SavedFilterEmpty => "ERR_STATE_FILTER_EMPTY_17013",
         }
     }
 }
@@ -270,6 +305,7 @@ pub const TABLE_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::TableGivenTwice, "The same timeline was named twice"),
     (ErrorCode::TableNoneGiven, "An option that works on timelines was given without `--ui-timeline`"),
     (ErrorCode::TableLoadCancelled, "The reading of a timeline was stopped before its end (another one was opened, the window closed)"),
+    (ErrorCode::TableMemory, "The timelines would take more memory than is free: they are not read (`ALLYMACB_UI_MEMORY_CHECK=off` reads them whatever the memory)"),
     (ErrorCode::FilterUnknownColumn, "`--ui-filter` names a column the timeline does not have"),
     (ErrorCode::FilterUnterminatedQuote, "A quote of the filter is opened and never closed"),
     (ErrorCode::FilterBadNumber, "A comparison (`size>`, `hunt_score>=`) with something that is not a number"),
@@ -318,10 +354,26 @@ pub const TABLE_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::WindowOptionNeedsUi, "An option of the window was given without `--ui`"),
     (ErrorCode::WindowRowNotFound, "`--ui-row` names a row the timelines do not have"),
     (ErrorCode::WindowConflict, "`--ui` together with evidence to parse or with an option that works without the window"),
+    (ErrorCode::WindowFellBack, "OpenGL could not open the window: the same command is started again drawn by the CPU (a warning: the window opens)"),
+    (ErrorCode::WindowSlowFrames, "Frames came slowly for a while: the effects were turned off so the window answers at once (a warning; `--ui-motion` keeps them on)"),
+    (ErrorCode::WindowStartAgain, "OpenGL could not open the window, and allymacb could not be started again drawn by the CPU (`--ui-renderer software` asks for the CPU from the start)"),
     (ErrorCode::ExportWriteFailed, "A table (`--filter-out`, `--folders-out`, `--density-out`, `--findings-out`) could not be written"),
     (ErrorCode::ExportOverInput, "An output names one of the timelines being read: it would be overwritten while read"),
     (ErrorCode::ExportBadBucket, "`--density-bucket` is not a span of time (`auto`, `90s`, `15m`, `1h`, `1d`)"),
     (ErrorCode::ExportBadDepth, "`--folders-depth` is not a number from 0 to 32"),
+    (ErrorCode::StateCorrupt, "The file allymacb keeps of a timeline (`BASE.allymacb`, or the `case.agentc00pr` of its case) is there and is not a JSON object: it is left as it is and never written over"),
+    (ErrorCode::StateWrite, "That file could not be written (a folder without write permission, a full disk): what is remembered stays in the window until it closes"),
+    (ErrorCode::StateAdopt, "A file an older version left next to the timeline (the doubled name, a `NAME.agentc00pr`, a `NAME.hunt.csv`) could not be taken into the one file: it is left where it is"),
+    (ErrorCode::StateBusy, "Another program held that file for more than 5 seconds: the change is written at the next one, or when the window closes"),
+    (ErrorCode::StatePart, "`--state-part` names a part that is not kept of the timeline"),
+    (ErrorCode::StateStale, "The hunt table kept was worked out from another content of the timeline than the one read now: it is not used (a warning)"),
+    (ErrorCode::StateOther, "The file under the name this timeline would use is the one of another timeline: nothing is written to it"),
+    (ErrorCode::StateTable, "The hunt table kept cannot be read back (cut, or packed in a way this allymacb does not know): it is not used (a warning)"),
+    (ErrorCode::StateNoLock, "The folder gives no file locks (a network share): what is kept is written and read back to check it, but two programs saving in the same instant could lose a change (a warning)"),
+    (ErrorCode::StateOptions, "An option of `--state` given without what it goes with or with something it cannot go with, or `--state-out` naming a file that exists"),
+    (ErrorCode::SavedFilterName, "The name of a saved filter is empty, longer than 80 characters or has a line break, or `--rename-filter` gives the name of another saved filter"),
+    (ErrorCode::SavedFilterNotFound, "No filter is saved under that name for the timeline"),
+    (ErrorCode::SavedFilterEmpty, "`--save-filter` with no filter to save: give `--ui-filter`, `--ui-from` or `--ui-to` with it"),
 ];
 
 impl fmt::Display for ErrorCode {
@@ -416,6 +468,11 @@ pub enum AllyError {
         path: String,
         message: String,
     },
+    /// What allymacb keeps of a timeline, in one file.
+    State {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 impl AllyError {
@@ -438,6 +495,7 @@ impl AllyError {
             AllyError::Agent { code, .. } => *code,
             AllyError::Window { code, .. } => *code,
             AllyError::Export { code, .. } => *code,
+            AllyError::State { code, .. } => *code,
         }
     }
 
@@ -512,6 +570,9 @@ impl fmt::Display for AllyError {
             AllyError::Export { code, path, message } => {
                 write!(f, "[{}] Output '{}': {}", code, path, message)
             }
+            AllyError::State { code, message } => {
+                write!(f, "[{}] {}", code, message)
+            }
         }
     }
 }
@@ -552,6 +613,10 @@ impl AllyError {
         AllyError::Window { code, message: message.into() }
     }
 
+    pub fn state(code: ErrorCode, message: impl Into<String>) -> Self {
+        AllyError::State { code, message: message.into() }
+    }
+
     pub fn export(code: ErrorCode, path: &std::path::Path, message: impl Into<String>) -> Self {
         AllyError::Export { code, path: path.display().to_string(), message: message.into() }
     }
@@ -564,7 +629,7 @@ impl AllyError {
             || matches!(
                 self.code(),
                 TableGivenTwice | TableNoneGiven | MarksBadVerdict | MarksNoteTooLong | MarksNoteLineBreak | MarksNoFilter | MarksNothingAsked | AgentCaseName | AgentFolderIsFile
-                    | WindowPictureNeedsShot | WindowBadRenderer | WindowBadView | WindowBadShotSize | WindowBadColumns | WindowOptionNeedsUi | WindowConflict | ExportOverInput | ExportBadBucket | ExportBadDepth
+                    | WindowPictureNeedsShot | WindowBadRenderer | WindowBadView | WindowBadShotSize | WindowBadColumns | WindowOptionNeedsUi | WindowConflict | ExportOverInput | ExportBadBucket | ExportBadDepth | StatePart | StateOptions | SavedFilterName | SavedFilterNotFound | SavedFilterEmpty
             )
     }
 }

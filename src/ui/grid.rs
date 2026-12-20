@@ -12,6 +12,13 @@ use crate::sheet::table::{self, bare_path, thousands, Col, NO_SCORE};
 const BAR: f32 = 12.0;
 const HEAD: f32 = 28.0;
 
+/// The narrowest and the widest a column can be made by hand.
+pub const NARROWEST: f32 = 36.0;
+pub const WIDEST: f32 = 1600.0;
+
+/// The least room the path is left with when the other columns give way.
+const PATH_LEAST: f32 = 320.0;
+
 /// The width a column is given. `file_name` takes what the others leave.
 fn width(col: Col) -> f32 {
     match col {
@@ -36,30 +43,142 @@ fn width(col: Col) -> f32 {
     }
 }
 
-/// Where each column shown starts and how wide it is, in a table `room` wide: the path
-/// takes what is left over, and when the columns do not fit the table moves sideways.
-pub fn layout(cols: &[Col], room: f32) -> (Vec<(f32, f32)>, f32) {
-    let total: f32 = cols.iter().map(|c| width(*c)).sum();
+/// The narrowest a column is still read at: what it gives way to before it leaves the
+/// table.
+fn least(col: Col) -> f32 {
+    match col {
+        Col::Time => 180.0,
+        Col::Host => 64.0,
+        Col::Action => 64.0,
+        Col::Type => 50.0,
+        Col::Source => 50.0,
+        Col::Uid | Col::Gid => 44.0,
+        Col::Volume => 44.0,
+        Col::Size => 70.0,
+        Col::Mode => 92.0,
+        Col::Deleted => 70.0,
+        Col::Meta => 70.0,
+        Col::FileName => PATH_LEAST,
+        Col::Evidence => 90.0,
+        Col::Hunt => 90.0,
+        Col::Score => 80.0,
+        Col::Why => 120.0,
+        Col::Verdict => 84.0,
+        Col::Notes => 64.0,
+    }
+}
+
+/// How much a column matters when the table is too narrow for all of them: the one with
+/// the lowest number leaves first. The time and the path never leave; what a row is judged
+/// by (its letters, the hunt, the verdict) stays longest.
+pub fn priority(col: Col) -> u8 {
+    match col {
+        Col::Time => 100,
+        Col::FileName => 99,
+        Col::Type => 90,
+        Col::Hunt => 85,
+        Col::Verdict => 80,
+        Col::Size => 60,
+        Col::Notes => 55,
+        Col::Host => 50,
+        Col::Deleted => 45,
+        Col::Score => 40,
+        Col::Action => 35,
+        Col::Source => 30,
+        Col::Why => 28,
+        Col::Meta => 25,
+        Col::Evidence => 20,
+        Col::Volume => 15,
+        Col::Mode => 12,
+        Col::Uid => 10,
+        Col::Gid => 9,
+    }
+}
+
+/// The columns of a table laid out in a room.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Laid {
+    /// The columns in the table, in order.
+    pub cols: Vec<Col>,
+    /// Where each starts and how wide it is.
+    pub edges: Vec<(f32, f32)>,
+    /// The width of them all: more than the room when the table moves sideways.
+    pub total: f32,
+    /// The columns chosen that are not in the table for lack of room.
+    pub gave_way: Vec<Col>,
+}
+
+/// Where each column shown starts and how wide it is, in a table `room` wide.
+///
+/// `by_hand` are the widths the analyst dragged: such a column keeps its width and never
+/// leaves. With `fit`, the table never moves sideways while the time and the path can be
+/// read: the columns first get narrower, each down to the least it is read at, and when
+/// that is not enough the ones that matter least leave the table (they stay in the detail
+/// of the row and in the Columns menu). Without `fit`, every column chosen is in the table
+/// at its width, and the table moves sideways when they do not fit. The path takes the
+/// room left over, and the notes a part of it.
+pub fn layout(cols: &[Col], room: f32, by_hand: &std::collections::BTreeMap<Col, f32>, fit: bool) -> Laid {
+    let hand = |c: Col| by_hand.get(&c).map(|w| w.clamp(NARROWEST, WIDEST));
+    let mut shown: Vec<Col> = cols.to_vec();
+    let mut widths: Vec<f32> = shown.iter().map(|c| hand(*c).unwrap_or(width(*c))).collect();
+    let mut gave_way = Vec::new();
+    if fit {
+        // the path is left its least room, when it is not sized by hand
+        let path_room = |shown: &[Col]| if shown.contains(&Col::FileName) && hand(Col::FileName).is_none() { PATH_LEAST - width(Col::FileName) } else { 0.0 };
+        let floor = |c: Col| hand(c).unwrap_or(if c == Col::FileName { width(c) } else { least(c) });
+        // the ones that matter least leave, until the rest fit at their least
+        loop {
+            let need: f32 = shown.iter().map(|c| floor(*c)).sum::<f32>() + path_room(&shown);
+            if need <= room {
+                break;
+            }
+            let leaves = shown.iter().enumerate().filter(|(_, c)| hand(**c).is_none() && !matches!(c, Col::Time | Col::FileName)).min_by_key(|(_, c)| priority(**c)).map(|(i, _)| i);
+            match leaves {
+                Some(i) => gave_way.push(shown.remove(i)),
+                // nothing left that may leave: the table moves sideways
+                None => break,
+            }
+        }
+        widths = shown.iter().map(|c| hand(*c).unwrap_or(width(*c))).collect();
+        // and the ones that stay get narrower, each by its share of what it can give
+        let over = widths.iter().sum::<f32>() + path_room(&shown) - room;
+        if over > 0.0 {
+            let slack: Vec<f32> = shown.iter().zip(&widths).map(|(c, w)| (w - floor(*c)).max(0.0)).collect();
+            let all: f32 = slack.iter().sum();
+            if all > 0.0 {
+                let share = (over / all).min(1.0);
+                for (w, s) in widths.iter_mut().zip(&slack) {
+                    *w -= s * share;
+                }
+            }
+        }
+    }
+    let total: f32 = widths.iter().sum();
     let spare = (room - total).max(0.0);
-    let grows = cols.iter().position(|c| *c == Col::FileName).or(cols.len().checked_sub(1));
+    // what is left over goes to the path, or to the last column that is not sized by hand
+    let grows = shown.iter().position(|c| *c == Col::FileName && hand(*c).is_none()).or_else(|| shown.iter().rposition(|c| hand(*c).is_none()));
     // the notes are read too: a part of the room left over is theirs
-    let notes = cols.iter().position(|c| *c == Col::Notes).filter(|k| Some(*k) != grows);
-    let for_notes = if notes.is_some() { (spare * 0.22).min(240.0) } else { 0.0 };
+    let notes = shown.iter().position(|c| *c == Col::Notes && hand(*c).is_none()).filter(|k| Some(*k) != grows && grows.is_some());
+    // (of what is left once the path has its least room, when the columns were made to fit)
+    let path_first = if fit && grows.is_some_and(|k| shown[k] == Col::FileName) { PATH_LEAST - width(Col::FileName) } else { 0.0 };
+    let for_notes = if notes.is_some() { ((spare - path_first).max(0.0) * 0.22).min(240.0) } else { 0.0 };
     let mut x = 0.0;
-    let mut out = Vec::with_capacity(cols.len());
-    for (k, c) in cols.iter().enumerate() {
-        let w = width(*c) + if Some(k) == grows { spare - for_notes } else if Some(k) == notes { for_notes } else { 0.0 };
-        out.push((x, w));
+    let mut edges = Vec::with_capacity(shown.len());
+    for (k, w) in widths.iter().enumerate() {
+        let w = w + if Some(k) == grows { spare - for_notes } else if Some(k) == notes { for_notes } else { 0.0 };
+        edges.push((x, w));
         x += w;
     }
-    (out, x)
+    gave_way.sort();
+    Laid { cols: shown, edges, total: x, gave_way }
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::INK).inner_margin(egui::Margin { left: 14, right: 10, top: 2, bottom: 6 })).show(ui, |ui| {
-        let cols = app.shown_columns();
         let full = ui.available_width() - BAR;
-        let (edges, total_w) = layout(&cols, full);
+        let laid = layout(&app.shown_columns(), full, &app.widths, app.fit);
+        let (cols, edges, total_w) = (laid.cols, laid.edges, laid.total);
+        app.gave_way = laid.gave_way;
         let over = (total_w - full).max(0.0);
         app.hscroll = app.hscroll.clamp(0.0, over);
 
@@ -67,7 +186,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let (head, _) = ui.allocate_exact_size(vec2(full + BAR, HEAD), Sense::hover());
         ui.painter().rect_filled(head, egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, theme::PANEL);
         let head_clip = Rect::from_min_max(head.min, pos2(head.left() + full, head.bottom()));
-        for (c, (x, w)) in cols.iter().zip(&edges) {
+        for (k, (c, (x, w))) in cols.iter().zip(&edges).enumerate() {
             let cell = Rect::from_min_size(pos2(head.left() + x - app.hscroll, head.top()), vec2(w - 6.0, HEAD)).intersect(head_clip);
             if cell.width() <= 0.0 {
                 continue;
@@ -76,13 +195,54 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             let is_time = *c == Col::Time;
             let right = c == &Col::Size;
             let at = if right { pos2(cell.right() - 4.0, cell.center().y) } else { pos2(cell.left() + 10.0, cell.center().y) };
+            let by_hand = app.widths.contains_key(c);
             let g = p.text(at, if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, c.name(), theme::strong(10.5), if is_time { theme::ACCENT } else { theme::DIM });
+            let resp = ui.interact(cell, egui::Id::unique(("head", *c)), Sense::click());
             if is_time {
                 // the one column the rows are ordered by: a click turns the order
-                p.text(pos2(g.right() + 6.0, cell.center().y), Align2::LEFT_CENTER, if app.newest_first { "\u{25bc} newest first" } else { "\u{25b2} oldest first" }, theme::sans(10.0), theme::FAINT);
-                let resp = ui.interact(cell, egui::Id::unique("head_time"), Sense::click()).on_hover_text("The rows are in time order. Click: the newest first, or the oldest first");
-                if resp.clicked() {
+                if cell.width() > 150.0 {
+                    p.text(pos2(g.right() + 6.0, cell.center().y), Align2::LEFT_CENTER, if app.newest_first { "\u{25bc} newest first" } else { "\u{25b2} oldest first" }, theme::sans(10.0), theme::FAINT);
+                }
+                if resp.clone().on_hover_text("The rows are in time order. Click: the newest first, or the oldest first. Right click: move or hide the column").clicked() {
                     actions.push(Action::Order);
+                }
+            }
+            // what can be done with a column: its place, its width, out of the table
+            egui::Popup::context_menu(&resp).show(|ui| {
+                ui.set_min_width(210.0);
+                ui.colored_label(theme::DIM, c.name());
+                ui.separator();
+                if ui.add_enabled(k > 0, egui::Button::new("Move to the left")).clicked() {
+                    actions.push(Action::MoveColumn(*c, -1));
+                    ui.close();
+                }
+                if ui.add_enabled(k + 1 < cols.len(), egui::Button::new("Move to the right")).clicked() {
+                    actions.push(Action::MoveColumn(*c, 1));
+                    ui.close();
+                }
+                if ui.add_enabled(by_hand, egui::Button::new("The usual width")).on_hover_text("Takes the width dragged off: the column is sized with the others again").clicked() {
+                    app.widths.remove(c);
+                    ui.close();
+                }
+                if ui.add_enabled(cols.len() > 1, egui::Button::new("Take it out of the table")).on_hover_text("It stays in the detail of the row, and Columns brings it back").clicked() {
+                    actions.push(Action::HideColumn(*c));
+                    ui.close();
+                }
+            });
+            // the right edge of a name is dragged to size its column
+            let edge = Rect::from_min_max(pos2(head.left() + x + w - app.hscroll - 7.0, head.top()), pos2(head.left() + x + w - app.hscroll + 1.0, head.bottom())).intersect(head_clip);
+            if edge.width() > 0.0 {
+                let grip = ui.interact(edge, egui::Id::unique(("head_edge", *c)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if grip.dragged() {
+                    let now = app.widths.get(c).copied().unwrap_or(*w);
+                    app.widths.insert(*c, (now + grip.drag_delta().x).clamp(NARROWEST, WIDEST));
+                }
+                if grip.double_clicked() {
+                    app.widths.remove(c);
+                }
+                if grip.hovered() || grip.dragged() || by_hand {
+                    let x = edge.right() - 3.0;
+                    ui.painter().with_clip_rect(head_clip).line_segment([pos2(x, head.top() + 6.0), pos2(x, head.bottom() - 6.0)], Stroke::new(1.0, if grip.dragged() { theme::ACCENT } else if grip.hovered() { theme::DIM } else { theme::LINE }));
                 }
             }
         }

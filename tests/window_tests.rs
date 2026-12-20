@@ -812,7 +812,7 @@ fn test_sources() -> String {
 
 #[test]
 fn every_code_of_the_window_and_the_tables_is_documented_and_has_a_test() {
-    assert_eq!(TABLE_CODES.len(), 70);
+    assert_eq!(TABLE_CODES.len(), 87);
     let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs").join("output.md")).unwrap();
     let tests = test_sources();
     let mut seen = std::collections::HashSet::new();
@@ -820,7 +820,7 @@ fn every_code_of_the_window_and_the_tables_is_documented_and_has_a_test() {
     for (code, meaning) in TABLE_CODES {
         let id = code.as_str();
         let number: u32 = id.rsplit('_').next().unwrap().parse().expect("the identifier ends in its number");
-        assert!((11001..=16999).contains(&number), "{id}");
+        assert!((11001..=17999).contains(&number), "{id}");
         assert!(seen.insert(number), "{id}: the number is used twice");
         assert_eq!(code.short(), format!("E{number}"));
         assert!(id.starts_with("ERR_") && id == id.to_ascii_uppercase(), "{id}");
@@ -833,7 +833,7 @@ fn every_code_of_the_window_and_the_tables_is_documented_and_has_a_test() {
     }
     assert!(untested.is_empty(), "no test provokes: {untested:?}");
     // the families keep to their thousands
-    for (family, thousand) in [("ERR_TABLE_", 11), ("ERR_FILTER_", 12), ("ERR_MARKS_", 13), ("ERR_AGENT_", 14), ("ERR_WINDOW_", 15), ("ERR_EXPORT_", 16)] {
+    for (family, thousand) in [("ERR_TABLE_", 11), ("ERR_FILTER_", 12), ("ERR_MARKS_", 13), ("ERR_AGENT_", 14), ("ERR_WINDOW_", 15), ("ERR_EXPORT_", 16), ("ERR_STATE_", 17)] {
         for (code, _) in TABLE_CODES.iter().filter(|(c, _)| c.as_str().starts_with(family)) {
             let number: u32 = code.as_str().rsplit('_').next().unwrap().parse().unwrap();
             assert_eq!(number / 1000, thousand, "{}", code.as_str());
@@ -848,7 +848,7 @@ fn the_page_of_the_window_names_every_option_and_the_readme_points_to_it() {
     let help = out(&run(&["--help"]));
     for line in help.lines() {
         let Some(option) = line.trim_start().strip_prefix("--").map(|l| l.split([' ', '\n']).next().unwrap()) else { continue };
-        let is_ours = option.starts_with("ui") || ["filter-out", "density-out", "density-bucket", "folders-out", "folders-depth", "findings-out", "mark", "note", "mark-all", "mark-limit", "to-agentc00pr", "agentc00pr-name"].contains(&option);
+        let is_ours = option.starts_with("ui") || ["filter-out", "density-out", "density-bucket", "folders-out", "folders-depth", "findings-out", "mark", "note", "mark-all", "mark-limit", "to-agentc00pr", "agentc00pr-name", "use-filter", "state", "state-part", "state-out", "list-filters", "save-filter", "rename-filter", "delete-filter"].contains(&option);
         if is_ours && line.starts_with("      --") {
             assert!(page.contains(&format!("--{option}")), "docs/window.md does not name --{option}");
         }

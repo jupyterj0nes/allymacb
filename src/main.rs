@@ -125,8 +125,10 @@ fn report_anomalies(timeline: &[TimelineEntry], volumes: &[context::VolumeContex
 const MAX_HUNT_LINES: usize = 40;
 
 /// Runs the statistical hunt, writes its verdict into the analysis tail of
-/// every row and reports. Returns false when the hunt CSV could not be written.
-fn run_hunt(timeline: &mut [TimelineEntry], from: i64, args: &Cli) -> bool {
+/// every row and reports. Returns false when the hunt CSV could not be written,
+/// and the hunt's own table as `--hunt-out` writes it, to be kept with the
+/// timeline.
+fn run_hunt(timeline: &mut [TimelineEntry], from: i64, args: &Cli) -> (bool, String) {
     let rep = hunt::run(timeline, &hunt::HuntOptions { from, alpha: args.alpha });
     let mut outside = 0usize;
     for e in timeline.iter_mut() {
@@ -164,16 +166,17 @@ fn run_hunt(timeline: &mut [TimelineEntry], from: i64, args: &Cli) -> bool {
             eprintln!("[ALERT]   ... and {} more; see --hunt-out", significant.len() - MAX_HUNT_LINES);
         }
     }
+    let table = hunt::csv_text(&rep);
     if let Some(path) = &args.hunt_out {
         if let Err(e) = hunt::write_csv(&rep, path) {
             eprintln!("[!] {}", e);
-            return false;
+            return (false, table);
         }
         if !args.quiet {
             eprintln!("[*] Hunt CSV: {} ({} rows)", path.display(), rep.findings.len());
         }
     }
-    true
+    (true, table)
 }
 
 fn fmt_cutoff(secs: i64) -> String {
@@ -209,7 +212,8 @@ fn resident_destination_ok(dir: &std::path::Path) -> Result<(), String> {
 fn main() -> ExitCode {
     let args = Cli::parse();
     let start_time = Instant::now();
-    let threads = allymacb::par::init(args.threads);
+    // with the window asked for, one processor is left to draw it (--threads N is N)
+    let threads = allymacb::par::init(allymacb::sheet::machine::workers(args.threads, allymacb::sheet::machine::processors(), args.ui));
     // A timeline written before, in the window or as tables: no evidence is read.
     if let Some(code) = allymacb::desk::run(&args) {
         return ExitCode::from(code);
@@ -324,8 +328,11 @@ fn main() -> ExitCode {
     let volumes = context::attach(&mut report.timeline, args.alpha);
 
     let mut hunt_failed = false;
+    let mut hunt_table = None;
     if let Some(from) = cutoff {
-        hunt_failed = !run_hunt(&mut report.timeline, from, &args);
+        let (written, table) = run_hunt(&mut report.timeline, from, &args);
+        hunt_failed = !written;
+        hunt_table = Some(table);
     }
 
     report_anomalies(&report.timeline, &volumes);
@@ -337,6 +344,23 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_NOTHING_PARSED);
         }
     };
+
+    // The hunt's own table is kept with the timeline it was worked out from, in
+    // the one file allymacb keeps of it (--state says where): the window and
+    // --findings-out read it from there. A run without the hunt takes out the
+    // one an earlier run kept, which is of another content now.
+    if let Some(out) = &args.output {
+        let kept = match &hunt_table {
+            Some(table) => allymacb::sheet::hunttable::keep(out, table).map(|_| true),
+            None => allymacb::sheet::hunttable::forget(out).map(|_| false),
+        };
+        match kept {
+            Ok(true) if !args.quiet => eprintln!("[*] Hunt table kept with the timeline: {}", allymacb::sheet::statefile::tables_place(out)),
+            Ok(_) => {}
+            // (the timeline is written: the table can be had again with --hunt-out)
+            Err(e) => eprintln!("[!] {}", e),
+        }
+    }
 
     if !args.quiet {
         eprintln!();

@@ -178,6 +178,26 @@ pub struct Cli {
     #[arg(long = "ui-shot-size", value_name = "WxH", help_heading = "Window")]
     pub ui_shot_size: Option<String>,
 
+    /// Keep the effects of the window (the fade of a tip, the slide of a menu) when the
+    /// CPU draws it. They are off then, because each frame of an effect is drawn by the
+    /// processor; with OpenGL they are always on. Needs --ui
+    #[arg(long = "ui-motion", help_heading = "Window")]
+    pub ui_motion: bool,
+
+    /// Open the window as if it had never been opened on this timeline: the view, filter,
+    /// range, columns and row remembered from the last time are not put back. What is
+    /// remembered stays in its file until something is changed in the window. Needs --ui
+    #[arg(long = "ui-fresh", help_heading = "Window")]
+    pub ui_fresh: bool,
+
+    /// Narrow the rows with a filter saved under this name for the first timeline given
+    /// (saved in the window with Saved > Save, or with --save-filter): its filter text is
+    /// added to --ui-filter, and its range is used where --ui-from or --ui-to is not given.
+    /// Capital letters in the name do not matter. Window and table options.
+    /// Example: --ui-timeline WS01.csv --use-filter "births in temp" --filter-out rows.csv
+    #[arg(long = "use-filter", value_name = "NAME", help_heading = "Window")]
+    pub use_filter: Option<String>,
+
     /// Refuse a table of more rows than this instead of reading it (4,294,967,294, what
     /// a table can hold). Each row takes about 110 bytes of memory plus its path
     #[arg(long = "ui-max-rows", value_name = "N", help_heading = "Window")]
@@ -250,4 +270,53 @@ pub struct Cli {
     /// the folder otherwise)
     #[arg(long = "agentc00pr-name", value_name = "NAME", help_heading = "Tables of a timeline (no window)")]
     pub agentc00pr_name: Option<String>,
+
+    /// Say where allymacb keeps what it remembers of this timeline, why there, and what it
+    /// holds, one line a part; nothing is read but that file and nothing is written.
+    /// Outside a case it is BASE.allymacb next to the timeline (WS01.csv -> WS01.allymacb).
+    /// Inside a case of agentc00pr (a folder above the timeline holds case.json) it is the
+    /// case.agentc00pr of the case, under the path of the timeline, and the hunt's table in
+    /// cache/allymacb/ of the case. Goes alone, or with one of the options under this heading
+    #[arg(long = "state", value_name = "CSV", help_heading = "What is remembered of a timeline (no window)")]
+    pub state: Option<PathBuf>,
+
+    /// With --state: write one part of what is kept as JSON to standard output: window
+    /// (how the window was left), filters (the saved filters), agentc00pr (the case the
+    /// timeline was taken to), hunt (the hunt's table as it is kept, packed), any other key
+    /// the file has, or all. hunt-table writes the hunt's table as the CSV --hunt-out wrote
+    #[arg(long = "state-part", value_name = "NAME", help_heading = "What is remembered of a timeline (no window)")]
+    pub state_part: Option<String>,
+
+    /// With --state-part: write the part to this file and not to standard output. A file
+    /// that exists is not written over: name a new one
+    #[arg(long = "state-out", value_name = "FILE", help_heading = "What is remembered of a timeline (no window)")]
+    pub state_out: Option<PathBuf>,
+
+    /// With --state: list the filters saved for the timeline on standard output, one a
+    /// line: name, filter, from, to, separated by tabs. What the Saved menu of the window lists
+    #[arg(long = "list-filters", help_heading = "What is remembered of a timeline (no window)")]
+    pub list_filters: bool,
+
+    /// With --state: save the filter given with --ui-filter, --ui-from and --ui-to under
+    /// this name for the timeline (80 characters at most, one line). A filter already saved
+    /// under the name is written over. What Saved > Save does in the window.
+    /// Example: --state WS01.csv --save-filter "births in temp" --ui-filter "temp macb:b"
+    #[arg(long = "save-filter", value_name = "NAME", help_heading = "What is remembered of a timeline (no window)")]
+    pub save_filter: Option<String>,
+
+    /// With --state: give a saved filter another name, as OLD=NEW. Refused when NEW is the
+    /// name of another saved filter. Example: --rename-filter "night=the night of the 3rd"
+    #[arg(long = "rename-filter", value_name = "OLD=NEW", help_heading = "What is remembered of a timeline (no window)")]
+    pub rename_filter: Option<String>,
+
+    /// With --state: delete the filter saved under this name for the timeline. The rows
+    /// and the marks of the timeline are not touched: only the saved filter goes
+    #[arg(long = "delete-filter", value_name = "NAME", help_heading = "What is remembered of a timeline (no window)")]
+    pub delete_filter: Option<String>,
+
+    /// With --state: add one to a number kept under KEY in the object of TOOL, TIMES
+    /// times, each as one writing of its own. For the tests of the shared file with
+    /// several processes
+    #[arg(long = "state-add", value_name = "TOOL:KEY:TIMES", hide = true)]
+    pub state_add: Option<String>,
 }

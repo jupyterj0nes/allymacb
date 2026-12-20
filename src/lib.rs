@@ -1,4 +1,5 @@
 pub mod anomaly;
+pub mod casefile;
 pub mod cli;
 pub mod context;
 pub mod desk;

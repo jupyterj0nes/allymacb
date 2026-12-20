@@ -136,6 +136,7 @@ The window (`--ui`) and the tables of a timeline written with no window (`--filt
 | E11016 | `ERR_TABLE_GIVEN_TWICE_11016` | The same timeline was named twice |
 | E11017 | `ERR_TABLE_NONE_GIVEN_11017` | An option that works on timelines was given without `--ui-timeline` |
 | E11018 | `ERR_TABLE_LOAD_CANCELLED_11018` | The reading of a timeline was stopped before its end (another one was opened, the window closed) |
+| E11019 | `ERR_TABLE_MEMORY_11019` | The timelines would take more memory than is free: they are not read (`ALLYMACB_UI_MEMORY_CHECK=off` reads them whatever the memory) |
 | E12001 | `ERR_FILTER_UNKNOWN_COLUMN_12001` | `--ui-filter` names a column the timeline does not have |
 | E12002 | `ERR_FILTER_UNTERMINATED_QUOTE_12002` | A quote of the filter is opened and never closed |
 | E12003 | `ERR_FILTER_BAD_NUMBER_12003` | A comparison (`size>`, `hunt_score>=`) with something that is not a number |
@@ -184,7 +185,23 @@ The window (`--ui`) and the tables of a timeline written with no window (`--filt
 | E15010 | `ERR_WINDOW_OPTION_NEEDS_UI_15010` | An option of the window was given without `--ui` |
 | E15011 | `ERR_WINDOW_ROW_NOT_FOUND_15011` | `--ui-row` names a row the timelines do not have |
 | E15012 | `ERR_WINDOW_CONFLICT_15012` | `--ui` together with evidence to parse or with an option that works without the window |
+| E15013 | `ERR_WINDOW_FELL_BACK_15013` | OpenGL could not open the window: the same command is started again drawn by the CPU (a warning: the window opens) |
+| E15014 | `ERR_WINDOW_SLOW_FRAMES_15014` | Frames came slowly for a while: the effects were turned off so the window answers at once (a warning; `--ui-motion` keeps them on) |
+| E15015 | `ERR_WINDOW_START_AGAIN_15015` | OpenGL could not open the window, and allymacb could not be started again drawn by the CPU (`--ui-renderer software` asks for the CPU from the start) |
 | E16001 | `ERR_EXPORT_WRITE_16001` | A table (`--filter-out`, `--folders-out`, `--density-out`, `--findings-out`) could not be written |
 | E16002 | `ERR_EXPORT_OVER_INPUT_16002` | An output names one of the timelines being read: it would be overwritten while read |
 | E16003 | `ERR_EXPORT_BAD_BUCKET_16003` | `--density-bucket` is not a span of time (`auto`, `90s`, `15m`, `1h`, `1d`) |
 | E16004 | `ERR_EXPORT_BAD_DEPTH_16004` | `--folders-depth` is not a number from 0 to 32 |
+| E17001 | `ERR_STATE_CORRUPT_17001` | The file allymacb keeps of a timeline (`BASE.allymacb`, or the `case.agentc00pr` of its case) is there and is not a JSON object: it is left as it is and never written over |
+| E17002 | `ERR_STATE_WRITE_17002` | That file could not be written (a folder without write permission, a full disk): what is remembered stays in the window until it closes |
+| E17003 | `ERR_STATE_ADOPT_17003` | A file an older version left next to the timeline (the doubled name, a `NAME.agentc00pr`, a `NAME.hunt.csv`) could not be taken into the one file: it is left where it is |
+| E17004 | `ERR_STATE_BUSY_17004` | Another program held that file for more than 5 seconds: the change is written at the next one, or when the window closes |
+| E17005 | `ERR_STATE_PART_17005` | `--state-part` names a part that is not kept of the timeline |
+| E17006 | `ERR_STATE_STALE_17006` | The hunt table kept was worked out from another content of the timeline than the one read now: it is not used (a warning) |
+| E17007 | `ERR_STATE_OTHER_17007` | The file under the name this timeline would use is the one of another timeline: nothing is written to it |
+| E17008 | `ERR_STATE_TABLE_17008` | The hunt table kept cannot be read back (cut, or packed in a way this allymacb does not know): it is not used (a warning) |
+| E17009 | `ERR_STATE_NO_LOCK_17009` | The folder gives no file locks (a network share): what is kept is written and read back to check it, but two programs saving in the same instant could lose a change (a warning) |
+| E17010 | `ERR_STATE_OPTIONS_17010` | An option of `--state` given without what it goes with or with something it cannot go with, or `--state-out` naming a file that exists |
+| E17011 | `ERR_STATE_FILTER_NAME_17011` | The name of a saved filter is empty, longer than 80 characters or has a line break, or `--rename-filter` gives the name of another saved filter |
+| E17012 | `ERR_STATE_FILTER_NOT_FOUND_17012` | No filter is saved under that name for the timeline |
+| E17013 | `ERR_STATE_FILTER_EMPTY_17013` | `--save-filter` with no filter to save: give `--ui-filter`, `--ui-from` or `--ui-to` with it |

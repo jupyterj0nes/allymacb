@@ -1024,7 +1024,19 @@ pub const HUNT_HEADER: &str = "rank,significant,p_value,q_value,day,first_seen_u
 pub fn write_csv(report: &HuntReport, path: &Path) -> Result<()> {
     let csv_err = |e: std::io::Error| AllyError::Csv { code: ErrorCode::CsvExportFailed, message: format!("Writing hunt CSV '{}': {}", path.display(), e) };
     let mut w = BufWriter::new(File::create(path).map_err(csv_err)?);
-    writeln!(w, "{}", HUNT_HEADER).map_err(csv_err)?;
+    csv_to(report, &mut w).map_err(csv_err)
+}
+
+/// The text `--hunt-out` writes, for the copy of the table kept with the timeline.
+pub fn csv_text(report: &HuntReport) -> String {
+    let mut out = Vec::new();
+    // (writing into memory does not fail)
+    let _ = csv_to(report, &mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn csv_to(report: &HuntReport, w: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(w, "{}", HUNT_HEADER)?;
     for (i, f) in report.findings.iter().enumerate() {
         writeln!(
             w,
@@ -1052,10 +1064,9 @@ pub fn write_csv(report: &HuntReport, path: &Path) -> Result<()> {
             escape_csv_text(&format!("meta={}", f.meta)),
             fmt_p(f.rarity),
             score_of(f.rarity).map(|s| s.to_string()).unwrap_or_default(),
-        )
-        .map_err(csv_err)?;
+        )?;
     }
-    w.flush().map_err(csv_err)
+    w.flush()
 }
 
 /// Short form of one finding for stderr.

@@ -44,6 +44,8 @@ pub struct Ask {
     pub mark_all: bool,
     pub mark_limit: Option<u64>,
     pub max_rows: Option<u64>,
+    /// A filter saved for the first timeline, asked for by its name (`--use-filter`).
+    pub use_filter: Option<String>,
 }
 
 impl Ask {
@@ -60,6 +62,9 @@ pub struct Done {
     pub passed: u64,
     pub marked: u64,
     pub warnings: Vec<Warning>,
+    /// Warnings that are not about a row of the timeline (the hunt's table kept is of
+    /// another content), each with its code.
+    pub warnings_said: Vec<String>,
     /// What to say of it, a line each.
     pub said: Vec<String>,
 }
@@ -145,6 +150,50 @@ fn filtered(t: &Table, shown: &[u32], out: &mut dyn Write, path: &Path) -> Resul
     out.flush().map_err(failed)
 }
 
+/// The filter saved under `name` for the first of the timelines (`--use-filter`).
+pub fn saved_filter(timelines: &[PathBuf], name: &str) -> Result<super::remember::Saved> {
+    use super::remember::{self, Problem};
+    let Some(first) = timelines.first() else {
+        return Err(AllyError::table(ErrorCode::TableNoneGiven, Path::new(""), "--use-filter names a filter saved for a timeline, and no timeline was given: add --ui-timeline <CSV>"));
+    };
+    let kept = super::statefile::read_all(first)?;
+    remember::find(kept.as_ref().and_then(|m| m.get(remember::FILTERS)), name).map_err(|p| match p {
+        Problem::NotFound(t) => AllyError::state(ErrorCode::SavedFilterNotFound, format!("--use-filter: {} ({})", t, first.display())),
+        other => AllyError::state(ErrorCode::SavedFilterName, other.text().to_string()),
+    })
+}
+
+/// Adds a saved filter to the ones given: its text is one more filter, and its range is
+/// used at each end the command line gave none for.
+pub fn add_saved(saved: &super::remember::Saved, from: &mut Option<String>, to: &mut Option<String>, filters: &mut Vec<String>) {
+    if !saved.filter.trim().is_empty() {
+        filters.push(saved.filter.clone());
+    }
+    if from.is_none() && !saved.from.trim().is_empty() {
+        *from = Some(saved.from.clone());
+    }
+    if to.is_none() && !saved.to.trim().is_empty() {
+        *to = Some(saved.to.clone());
+    }
+}
+
+/// Remembers, with a timeline, the case of agentc00pr it was taken to. A timeline inside
+/// that case needs no such note: where it is says it. A failure is said and stops nothing.
+pub fn remember_case(timeline: &Path, folder: &str) {
+    use super::remember;
+    let inside = super::statefile::case_of(timeline).is_some_and(|(dir, _)| std::fs::canonicalize(&dir).ok() == std::fs::canonicalize(folder).ok());
+    if inside {
+        return;
+    }
+    let folder = folder.to_string();
+    if let Err(e) = super::statefile::change(timeline, &|m| {
+        let v = remember::agent_case(m.get(remember::AGENT), &folder);
+        m.insert(remember::AGENT.to_string(), v);
+    }) {
+        eprintln!("[!] {e}");
+    }
+}
+
 /// Does what was asked. Tables given `-` as their file are written to `out`.
 pub fn run(ask: &Ask, out: &mut dyn Write) -> Result<Done> {
     // what was asked is checked whole before a byte is read
@@ -160,7 +209,11 @@ pub fn run(ask: &Ask, out: &mut dyn Write) -> Result<Done> {
     let bucket = ask.density_bucket.as_deref().map(summary::parse_bucket).transpose()?.flatten();
     let depth = ask.folders_depth.as_deref().map(parse_depth).transpose()?.unwrap_or(0);
     let events = super::agentlink::named(&ask.events, ask.events_file.as_deref())?;
-    let filter = Filter::from_args(ask.from.as_deref(), ask.to.as_deref(), &ask.filters, events)?;
+    let (mut from, mut to, mut filters) = (ask.from.clone(), ask.to.clone(), ask.filters.clone());
+    if let Some(name) = &ask.use_filter {
+        add_saved(&saved_filter(&ask.timelines, name)?, &mut from, &mut to, &mut filters);
+    }
+    let filter = Filter::from_args(from.as_deref(), to.as_deref(), &filters, events)?;
     if marking && filter.is_empty() && !ask.mark_all {
         return Err(AllyError::marks(ErrorCode::MarksNoFilter, &ask.timelines[0], "no filter was given, so every row would be marked: narrow the rows (--ui-filter, --ui-from, --ui-to, --ui-event), or say --mark-all"));
     }
@@ -172,6 +225,8 @@ pub fn run(ask: &Ask, out: &mut dyn Write) -> Result<Done> {
         }
     }
 
+    // a table that would not fit in the memory that is free is not started
+    super::machine::check(&ask.timelines).map_err(|e| AllyError::table(ErrorCode::TableMemory, &ask.timelines[0], e.text()))?;
     let (t, warnings) = load(&ask.timelines, &Progress::default(), &LoadOptions { max_rows: ask.max_rows.unwrap_or(MAX_ROWS) })?;
     let applied = apply(&t, &filter, &t.marks(), &AtomicBool::new(false));
     let shown = applied.shown();
@@ -203,9 +258,13 @@ pub fn run(ask: &Ask, out: &mut dyn Write) -> Result<Done> {
     }
     if let Some(path) = &ask.findings_out {
         let mut findings = summary::findings(&t, shown);
-        if let Some(h) = &ask.hunt {
-            summary::read_hunt_table(h, &mut findings)?;
+        // the hunt's own table: the one named, or the one kept with the first timeline
+        // (read, never taken in or changed, by a table written from the command line)
+        let read = super::hunttable::read_for(&ask.timelines[0], ask.hunt.as_deref(), &mut findings, false);
+        if let Some((_, Err(e))) = read.spoken {
+            return Err(e);
         }
+        done.warnings_said.extend(read.notes.iter().map(|e| e.to_string()));
         put(path, summary::findings_csv(&findings).as_bytes(), out)?;
         done.said.push(format!("{} finding(s) written to {}", thousands(findings.len() as u64), path.display()));
     }

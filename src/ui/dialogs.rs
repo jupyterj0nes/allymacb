@@ -20,9 +20,19 @@ pub struct AgentDialog {
     pub error: Option<String>,
 }
 
+/// The name of a saved filter being typed: a new one, or another name for `old`.
+pub struct FilterName {
+    pub old: Option<String>,
+    pub name: String,
+    pub error: Option<String>,
+    /// The box takes the keyboard on the first frame.
+    pub focus: bool,
+}
+
 pub enum Dialog {
     Keys,
     Agent(AgentDialog),
+    FilterName(FilterName),
 }
 
 /// The keys of the window, as the dialog and `docs/window.md` list them.
@@ -57,7 +67,9 @@ fn keycap(ui: &mut egui::Ui, key: &str) {
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     let mut go: Option<(PathBuf, String, Option<String>, Vec<u32>)> = None;
+    let mut name_given: Option<(Option<String>, String)> = None;
     let working = app.agent_working;
+    let standing = app.filter_to_save("").said();
     match &mut app.dialog {
         None => return,
         Some(Dialog::Keys) => {
@@ -76,6 +88,39 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 if ui.button("Close").clicked() {
                     close = true;
                 }
+            });
+        }
+        Some(Dialog::FilterName(d)) => {
+            let title = if d.old.is_some() { "Rename the saved filter" } else { "Save the filter" };
+            egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.set_width(460.0);
+                match &d.old {
+                    Some(old) => ui.label(format!("Another name for the saved filter \"{old}\".")),
+                    None => ui.label("The filter as it stands is kept under a name, for this timeline: the filter typed, the fast filters and the time range."),
+                };
+                if d.old.is_none() {
+                    ui.add(egui::Label::new(egui::RichText::new(&standing).font(theme::mono(12.0)).color(theme::ACCENT)).wrap());
+                }
+                ui.add_space(8.0);
+                ui.label(super::caption("NAME"));
+                let edit = ui.add(egui::TextEdit::singleline(&mut d.name).id(egui::Id::unique("filter_name")).desired_width(f32::INFINITY).char_limit(crate::sheet::remember::NAME_MOST).hint_text("a few words, as in: births in temp"));
+                if std::mem::take(&mut d.focus) {
+                    edit.request_focus();
+                }
+                let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(e) = &d.error {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(egui::RichText::new(e).color(theme::HEATHER)).wrap());
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if (ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new(if d.old.is_some() { "Rename" } else { "Save" })).clicked() || entered) && !d.name.trim().is_empty() {
+                        name_given = Some((d.old.clone(), d.name.clone()));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
             });
         }
         Some(Dialog::Agent(d)) => {
@@ -137,7 +182,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             });
         }
     }
-    if let Some((exe, folder, name, rows)) = go {
+    if let Some((old, name)) = name_given {
+        let op = match old {
+            Some(old) => super::FilterOp::Rename(old, name.clone()),
+            None => super::FilterOp::Save(app.filter_to_save(&name)),
+        };
+        match app.saved_op(op) {
+            Ok(()) => {
+                app.dialog = None;
+                app.say(format!("Saved filter: {}", name.trim()));
+            }
+            Err(p) => {
+                if let Some(Dialog::FilterName(d)) = &mut app.dialog {
+                    d.error = Some(p.text().to_string());
+                }
+            }
+        }
+    } else if let Some((exe, folder, name, rows)) = go {
         app.agent_go(exe, folder, name, rows);
     } else if close {
         app.dialog = None;

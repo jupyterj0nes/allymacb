@@ -6,8 +6,13 @@
 
 pub mod agentlink;
 pub mod filter;
+pub mod hunttable;
+pub mod kepttable;
+pub mod machine;
 pub mod marks;
 pub mod ops;
 pub mod records;
+pub mod remember;
+pub mod statefile;
 pub mod summary;
 pub mod table;
