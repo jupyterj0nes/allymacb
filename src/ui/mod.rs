@@ -1038,9 +1038,11 @@ impl App {
 
     fn poll(&mut self) {
         // a write that ended without a word (it should not): its marks are kept as not saved
-        let ended = self.saving.as_ref().is_some_and(|h| h.is_finished());
+        let ended = self.saving.as_ref().filter(|h| h.is_finished()).map(|h| h.thread().id());
         self.poll_messages();
-        if ended && self.saving.is_some() {
+        // the write that had ended is still the one held: nothing arrived from it. (When its
+        // word did arrive, the write held now is the next one, started on its heels.)
+        if ended.is_some() && self.saving.as_ref().map(|h| h.thread().id()) == ended {
             self.saving = None;
             self.unsaved.append(&mut self.in_flight);
             let e = AllyError::marks(ErrorCode::MarksSaveFailed, Path::new(""), "the write of your marks ended without saying how it went; they are kept here");

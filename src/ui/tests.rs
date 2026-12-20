@@ -421,6 +421,22 @@ fn the_same_key_again_takes_the_verdict_off_and_zero_does_too() {
 }
 
 #[test]
+fn marks_made_one_right_after_another_are_all_written_and_none_is_called_lost() {
+    // the write of the first is still under way, or just over, when the next is made
+    let (mut w, p) = Win::on("keys_quick", 40);
+    w.click_row(5);
+    for round in 0..30 {
+        for key in [Key::Num1, Key::Num0, Key::Num2, Key::Num3] {
+            w.key(key);
+        }
+        assert!(w.app.banners.is_empty(), "round {round}: {:?}", w.app.banners.iter().map(|b| &b.text).collect::<Vec<_>>());
+    }
+    w.written();
+    assert!(w.app.banners.is_empty() && w.app.unsaved() == 0);
+    assert_eq!(verdicts_in(&p), vec![(5, "benign".to_string())]);
+}
+
+#[test]
 fn a_verdict_key_with_no_row_picked_marks_nothing() {
     let (mut w, p) = Win::on("keys_none", 30);
     w.key(Key::Num1);
