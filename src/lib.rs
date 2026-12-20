@@ -8,6 +8,7 @@ pub mod hunt;
 pub mod par;
 pub mod ingest;
 pub mod parsers;
+pub mod sheet;
 pub mod stats;
 pub mod timefmt;
 pub mod timeline;

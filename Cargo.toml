@@ -25,6 +25,26 @@ tar = "0.4.46"
 vshadow = "0.2.0"
 walkdir = "2.5.0"
 zip = "9.0.2"
+# The table of a timeline written before (the window, --filter-out, --mark): its records
+# are found by their quotes and line breaks, and a case of agentc00pr is read as JSON.
+memchr = "2"
+serde_json = "1.0"
+
+# The window (`allymacb --ui`), only with the `ui` feature: egui drawn by OpenGL or, on a
+# remote desktop or a machine without a GPU driver, by the CPU (softwin). The same crates
+# and features as the windows of caarea and faramir.
+eframe = { version = "0.37", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.37", optional = true }
+softwin = { version = "0.1.0", optional = true }
+rfd = { version = "0.17", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+
+[features]
+# The window is part of the binary. `cargo build --release --no-default-features` gives the
+# command line alone, without the window stack; the table operations (--filter-out, --mark,
+# --to-agentc00pr) are in both.
+default = ["ui"]
+ui = ["dep:eframe", "dep:egui", "dep:softwin", "dep:rfd", "dep:image"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
