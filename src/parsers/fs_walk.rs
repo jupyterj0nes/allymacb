@@ -191,19 +191,28 @@ impl TreeSnapshot {
 
 /// The rows of an extracted archive: one `m...` row per entry, at the time
 /// the archive gives it. An entry the archive gives no time has no row, and
-/// neither has a folder the extraction made for a file. Size and mode are
-/// those of the extracted copy; no time of the copy is used, by the rows or
-/// by the rules.
+/// neither has a folder the extraction made for a file. The size is that of
+/// the extracted copy. Owner and permissions are the ones the archive names
+/// (uid and gid 0 and the copy's permissions when it names none), and `meta`
+/// is 0, an archive having no inode: the copy's owner and inode belong to the
+/// machine of the analysis, and they changed from one run to the next.
 pub fn timeline_from_archive(members: &[crate::ingest::archive::ArchiveMember]) -> Vec<TimelineEntry> {
     // A path written twice keeps the time of the last write, as the extraction does.
-    let mut last: std::collections::BTreeMap<&Path, Option<(i64, u32)>> = std::collections::BTreeMap::new();
+    let mut last: std::collections::BTreeMap<&Path, &crate::ingest::archive::ArchiveMember> = std::collections::BTreeMap::new();
     for m in members {
-        last.insert(m.path.as_path(), m.mtime);
+        last.insert(m.path.as_path(), m);
     }
     let mut timeline = Vec::new();
-    for (path, mtime) in last {
-        let (Some((secs, nanos)), Ok(meta)) = (mtime, fs::symlink_metadata(path)) else { continue };
-        let (mode, uid, gid, _, inode) = mode_from_metadata(&meta);
+    for (path, member) in last {
+        let (Some((secs, nanos)), Ok(meta)) = (member.mtime, fs::symlink_metadata(path)) else { continue };
+        let (copy_mode, _, _, _, _) = mode_from_metadata(&meta);
+        let (uid, gid) = member.owner.unwrap_or((0, 0));
+        let mode = match member.mode {
+            // the kind of entry from the copy, the permissions from the archive
+            Some(bits) if !copy_mode.contains('/') => format!("{}{}", &copy_mode[..1], crate::parsers::ext4::mode_bits_to_string((bits & 0o7777) as u16)),
+            _ => copy_mode,
+        };
+        let inode = "0".to_string();
         let display_path = path.to_string_lossy().to_string();
         let flags = anomaly::column(&[anomaly::unix_flags(Some(secs), None, None, anomaly::now_secs()), anomaly::name_flags(&display_path)].concat());
         if let Some(ts_iso) = format_unix_timestamp(secs, nanos) {
@@ -302,5 +311,45 @@ mod tests {
     fn test_system_time_after_epoch() {
         let t = UNIX_EPOCH + Duration::new(1_700_000_000, 500);
         assert_eq!(system_time_to_unix(t), (1_700_000_000, 500));
+    }
+}
+
+#[cfg(test)]
+mod archive_rows_tests {
+    use super::*;
+
+    /// The owner, the permissions and the inode of a row made from an archive are the
+    /// archive's, never those of the copy the analysis wrote: that copy belongs to whoever
+    /// runs the tool, and its inode changes with every run.
+    #[test]
+    fn a_row_of_an_archive_carries_the_owner_and_permissions_the_archive_names() {
+        let dir = std::env::temp_dir().join(format!("allymacb_archrows_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        let tar_path = dir.join("triage.tar");
+        {
+            let mut b = tar::Builder::new(fs::File::create(&tar_path).unwrap());
+            let body = b"secret\n";
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_uid(1337);
+            h.set_gid(42);
+            h.set_mode(0o640);
+            h.set_mtime(1_700_000_000);
+            h.set_cksum();
+            b.append_data(&mut h, "etc/shadow", &body[..]).unwrap();
+            b.finish().unwrap();
+        }
+        let report = crate::ingest::archive::extract_archive_with_report(&tar_path, &dir.join("out")).unwrap();
+        let rows = timeline_from_archive(&report.members);
+        let row = rows.iter().find(|r| r.file_name.ends_with("shadow")).expect("the row of etc/shadow");
+        assert_eq!((row.uid, row.gid, row.mode.as_str(), row.meta.as_str()), (1337, 42, "-rw-r-----", "0"));
+        // the same archive extracted to another place: the same row but for where the copy is
+        fs::create_dir_all(dir.join("again")).unwrap();
+        let second = crate::ingest::archive::extract_archive_with_report(&tar_path, &dir.join("again")).unwrap();
+        let again = timeline_from_archive(&second.members);
+        let other = again.iter().find(|r| r.file_name.ends_with("shadow")).unwrap();
+        assert_eq!((row.uid, row.gid, &row.mode, &row.meta, row.size, &row.timestamp), (other.uid, other.gid, &other.mode, &other.meta, other.size, &other.timestamp));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

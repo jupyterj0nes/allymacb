@@ -44,6 +44,12 @@ pub struct ArchiveMember {
     /// Where it was written, built component by component under the target.
     pub path: PathBuf,
     pub mtime: Option<(i64, u32)>,
+    /// The owner the archive names (uid, gid); `None` when its format names
+    /// none (zip, a lone compressed file). Never the owner of the extracted
+    /// copy, which is whoever runs the analysis.
+    pub owner: Option<(u32, u32)>,
+    /// The permission bits the archive names, when it names any.
+    pub mode: Option<u32>,
 }
 
 /// `target` + the normal components of `rel`, the separators of the host.
@@ -109,7 +115,12 @@ fn extract_tar<R: Read>(
         // (`..` components, absolute paths, symlink escapes).
         match entry.unpack_in(target_dir) {
             Ok(true) => {
-                report.members.push(ArchiveMember { path: under(target_dir, &rel), mtime });
+                let h = entry.header();
+                let owner = match (h.uid(), h.gid()) {
+                    (Ok(u), Ok(g)) => Some((u32::try_from(u).unwrap_or(u32::MAX), u32::try_from(g).unwrap_or(u32::MAX))),
+                    _ => None,
+                };
+                report.members.push(ArchiveMember { path: under(target_dir, &rel), mtime, owner, mode: h.mode().ok() });
                 if !entry.header().entry_type().is_dir() {
                     report.files.push(target_dir.join(rel));
                 }
@@ -165,11 +176,12 @@ pub fn extract_archive_with_report(archive_path: &Path, target_dir: &Path) -> Re
             };
             let mtime = file.last_modified().and_then(zip_mtime_to_system_time);
             let member_time = file.last_modified().and_then(zip_mtime);
+            let unix_mode = file.unix_mode();
 
             let out_path = target_dir.join(&enclosed_name);
             if is_dir {
                 if fs::create_dir_all(&out_path).is_ok() {
-                    report.members.push(ArchiveMember { path: under(target_dir, &enclosed_name), mtime: member_time });
+                    report.members.push(ArchiveMember { path: under(target_dir, &enclosed_name), mtime: member_time, owner: None, mode: unix_mode });
                 }
             } else {
                 if let Some(p) = out_path.parent() {
@@ -184,7 +196,7 @@ pub fn extract_archive_with_report(archive_path: &Path, target_dir: &Path) -> Re
                         if let Some(t) = mtime {
                             let _ = outfile.set_modified(t);
                         }
-                        report.members.push(ArchiveMember { path: under(target_dir, &enclosed_name), mtime: member_time });
+                        report.members.push(ArchiveMember { path: under(target_dir, &enclosed_name), mtime: member_time, owner: None, mode: unix_mode });
                         report.files.push(out_path);
                     }
                     Err(_) => report.failed_entries += 1,
@@ -217,7 +229,7 @@ pub fn extract_archive_with_report(archive_path: &Path, target_dir: &Path) -> Re
         })?;
         // RFC 1952: MTIME 0 means no time is given.
         let mtime = gz.header().map(|h| h.mtime()).filter(|&t| t != 0).map(|t| (t as i64, 0));
-        report.members.push(ArchiveMember { path: out_path.clone(), mtime });
+        report.members.push(ArchiveMember { path: out_path.clone(), mtime, owner: None, mode: None });
         report.files.push(out_path);
     } else {
         return Err(AllyError::Archive {
