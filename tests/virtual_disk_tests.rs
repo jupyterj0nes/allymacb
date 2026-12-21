@@ -431,28 +431,43 @@ fn refusals_exit_2_with_their_codes() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// The fixed VHD of the lab (raw disk plus footer) still reads as before.
+/// The path an environment variable gives to evidence that is not in the repository, or
+/// `None` with a notice on standard error when it is unset or names no file: the test that
+/// asks then checks nothing.
+fn evidence_from_env(var: &str) -> Option<PathBuf> {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(p) if p.is_file() => Some(p),
+        Some(p) => {
+            eprintln!("skipped: {var} names {}, which is not a file", p.display());
+            None
+        }
+        None => {
+            eprintln!("skipped: {var} is not set (the path of the evidence this test reads)");
+            None
+        }
+    }
+}
+
+/// A fixed VHD (raw disk plus footer) with an NTFS volume of more than 50 rows, such as the
+/// `carve_deleted.vhd` of `scripts/carve_lab.ps1`, still reads as before. The file is named
+/// by the environment variable `ALLYMACB_TEST_VHD`; skipped with a notice when it is unset.
 #[test]
 fn lab_fixed_vhd_still_reads() {
-    let p = Path::new(r"D:\evidence\mixed-intake\carvelab.vhd");
-    if !p.is_file() {
-        return;
-    }
+    let Some(p) = evidence_from_env("ALLYMACB_TEST_VHD") else { return };
+    let p = p.as_path();
     let (code, rows, err) = run(p);
     assert_eq!(code, 0, "{err}");
     assert!(rows.len() > 50, "{}", rows.len());
 }
 
-/// The 50 GB sparse VMDK exported from GCP of the 2026-11-10 RangeForge lab's
-/// DEV-SRV01: the NTFS volume is found and the planted files are there with their times.
-/// About ten minutes and a few GB of memory: run with `--ignored`.
+/// The 50 GB sparse VMDK exported from GCP of a lab's Windows server, compromised on
+/// 2026-11-10: the NTFS volume is found and the planted files are there with their times.
+/// The file is named by the environment variable `ALLYMACB_TEST_VMDK`; skipped with a
+/// notice when it is unset. About ten minutes and a few GB of memory: run with `--ignored`.
 #[test]
 #[ignore]
 fn lab_gcp_exported_vmdk_has_the_planted_files() {
-    let p = Path::new(r"D:\evidence\rangeforge-20261110\DEV-SRV01-disk\rf-1a1a0fd2c8e-dev-srv01-snap-1794300692-img-1794311754.vmdk");
-    if !p.is_file() {
-        return;
-    }
+    let Some(p) = evidence_from_env("ALLYMACB_TEST_VMDK") else { return };
     let out = Command::new(env!("CARGO_BIN_EXE_allymacb")).arg("-q").arg("-f").arg(p).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let text = String::from_utf8_lossy(&out.stdout);

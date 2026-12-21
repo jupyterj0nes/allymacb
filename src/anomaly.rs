@@ -238,8 +238,8 @@ fn level(flag: &str, flags: &[&str]) -> Severity {
 }
 
 /// Records of the NTFS reference volume the rule rarities were measured on:
-/// the `$MFT` of a clean Windows Server 2016 lab host (PTR-SRV01, SQL Server
-/// Express and IIS, RangeForge, read from the live volume on 2026-11-03),
+/// the `$MFT` of a clean Windows Server 2016 lab host (SQL Server
+/// Express and IIS, read from the live volume),
 /// one record per file, the 403 records of the collection itself left out.
 const MEASURED_ON: f64 = 431_153.0;
 
@@ -248,7 +248,7 @@ const MEASURED_ON: f64 = 431_153.0;
 const MEASURED_ON_USN: f64 = 273_208.0;
 
 /// Inodes of the Unix reference: the whole ext4 root of a clean Ubuntu 22.04
-/// lab host (LEO-LNX01, RangeForge, 2026-11-03), a bodyfile with birth times
+/// lab host, a bodyfile with birth times
 /// written by `stat` over `find / -xdev`, one record per inode.
 const MEASURED_ON_UNIX: f64 = 77_881.0;
 

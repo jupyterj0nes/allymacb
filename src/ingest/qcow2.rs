@@ -793,7 +793,7 @@ mod tests {
         let e = open(&b, "orphan.qcow2");
         assert!(e.contains("not-there.qcow2") && e.contains("same folder"), "{e}");
         let mut b = Build::new(12, one());
-        b.backing = Some(("nbd://10.0.0.1/disk".to_string(), None));
+        b.backing = Some(("nbd://192.0.2.1/disk".to_string(), None));
         assert!(open(&b, "remote.qcow2").contains("not a local file"));
         // dirty and corrupt bits: read all the same
         let mut b = Build::new(12, one());

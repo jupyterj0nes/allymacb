@@ -3,7 +3,7 @@
 # and $I30 block survives in the diff area. Run as Administrator on a disposable
 # Windows VM; see scripts/carve_lab.ps1 for the basic case and the output layout.
 #
-# Cases (each under C:\rf-carve\cases\<case>\ as deleted.vhd + truth.json):
+# Cases (each under C:\carve-lab\cases\<case>\ as deleted.vhd + truth.json):
 #   names      Unicode, long (8.3 twin) and formula-looking names, hard links, an
 #              ADS, timestomped files (1975, 1960, 2050), a 25-level directory
 #              chain deleted whole, a file moved between directories, a deleted
@@ -17,7 +17,7 @@
 #   4k         (only if the Hyper-V module is present) a 4 KiB-sector VHD, which
 #              gives 4 KiB FILE records.
 $ErrorActionPreference = 'Stop'
-$root = 'C:\rf-carve'
+$root = 'C:\carve-lab'
 $cases = "$root\cases"
 New-Item -ItemType Directory -Force $cases | Out-Null
 $trimWas = (& fsutil behavior query DisableDeleteNotify) -join ' '

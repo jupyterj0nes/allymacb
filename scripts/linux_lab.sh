@@ -15,7 +15,7 @@
 #
 # Copy the outputs to <samples>/lab_linux/ and run scripts/cross_examine.py.
 set -euo pipefail
-W=${1:-/tmp/rf-carve-linux}
+W=${1:-/tmp/carve-lab-linux}
 MNT=$W/mnt
 rm -rf "$W"; mkdir -p "$MNT"
 HOST=$(hostname)

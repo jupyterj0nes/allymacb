@@ -307,15 +307,15 @@ fn rows_identical_to_live_rows_are_not_repeated() {
 fn log_lines_and_utmp_records_are_carved_from_free_space_only() {
     let mut blob = junk(512 * 1024, 21);
     // Log lines start after a newline, as in a file; the junk before them is not a line start.
-    let syslog = b"\n2026-10-28T20:38:02.123456+00:00 LEO-LNX01 sshd[1234]: Accepted password for bob from 10.0.0.5\nOct 28 20:39:00 LEO-LNX01 sudo: bob : COMMAND=/bin/rm -rf /var/log/auth.log\n";
+    let syslog = b"\n2026-10-28T20:38:02.123456+00:00 LNX01 sshd[1234]: Accepted password for bob from 192.0.2.5\nOct 28 20:39:00 LNX01 sudo: bob : COMMAND=/bin/rm -rf /var/log/auth.log\n";
     place(&mut blob, 0x1_00FF, syslog); // inside the free range
-    place(&mut blob, 0x4_00FF, b"\n2026-10-28T21:00:00Z LEO-LNX01 cron[9]: allocated line, must not appear\n"); // allocated
+    place(&mut blob, 0x4_00FF, b"\n2026-10-28T21:00:00Z LNX01 cron[9]: allocated line, must not appear\n"); // allocated
     let mut utmp = vec![0u8; 384];
     utmp[0] = 7;
     utmp[4..8].copy_from_slice(&4321i32.to_le_bytes());
     utmp[8..13].copy_from_slice(b"pts/1");
     utmp[44..49].copy_from_slice(b"alice");
-    utmp[76..85].copy_from_slice(b"10.0.0.77");
+    utmp[76..86].copy_from_slice(b"192.0.2.77");
     utmp[340..344].copy_from_slice(&1_793_220_000i32.to_le_bytes());
     place(&mut blob, 0x1_2000, &utmp);
 
@@ -323,8 +323,8 @@ fn log_lines_and_utmp_records_are_carved_from_free_space_only() {
     let (rows, stats) = carve_stream(&mut Cursor::new(&blob), blob.len() as u64, &[], &opts(false), "blob", &[]).unwrap();
     assert_eq!(stats.text_lines, 3, "{:?}", names(&rows));
     assert_eq!(stats.utmp_records, 1);
-    assert!(rows.iter().any(|r| r.file_name.starts_with("[syslog] 2026-10-28T20:38:02.123456+00:00 LEO-LNX01 sshd[1234]") && r.file_name.ends_with("(carved @0x10100)")));
-    assert!(rows.iter().any(|r| r.file_name.contains("[utmp] USER_PROCESS user=alice line=pts/1 host=10.0.0.77 pid=4321")));
+    assert!(rows.iter().any(|r| r.file_name.starts_with("[syslog] 2026-10-28T20:38:02.123456+00:00 LNX01 sshd[1234]") && r.file_name.ends_with("(carved @0x10100)")));
+    assert!(rows.iter().any(|r| r.file_name.contains("[utmp] USER_PROCESS user=alice line=pts/1 host=192.0.2.77 pid=4321")));
     let sudo = rows.iter().find(|r| r.file_name.contains("COMMAND=/bin/rm")).unwrap();
     assert_eq!(sudo.timestamp, "2026-10-28T20:39:00Z");
     assert_eq!(sudo.source, source::CARVED);
