@@ -270,6 +270,9 @@ struct Kept {
     window: Option<serde_json::Value>,
     filters: serde_json::Value,
     agent: Option<String>,
+    /// The parts of it this version does not read (`window.span`): not used, left in the
+    /// file, written back as found.
+    unread: Vec<String>,
 }
 
 /// Reads what is remembered of a timeline, on the thread that loads it. A window (`writes`)
@@ -285,7 +288,7 @@ fn read_kept(timeline: &Path, writes: bool, notes: &mut Vec<AllyError>) -> Kept 
         }
     };
     match statefile::read_at(&home) {
-        Ok(Some(m)) if statefile::is_of(&m, timeline) => Kept { home: Some(home), window: m.get(remember::WINDOW).cloned(), filters: m.get(remember::FILTERS).cloned().unwrap_or(serde_json::Value::Null), agent: remember::agent_case_of(m.get(remember::AGENT)) },
+        Ok(Some(m)) if statefile::is_of(&m, timeline) => Kept { unread: remember::unread(&m), home: Some(home), window: m.get(remember::WINDOW).cloned(), filters: m.get(remember::FILTERS).cloned().unwrap_or(serde_json::Value::Null), agent: remember::agent_case_of(m.get(remember::AGENT)) },
         Ok(Some(_)) => Kept::default(),
         Ok(None) => Kept { home: Some(home), ..Kept::default() },
         Err(e) => {
@@ -317,6 +320,8 @@ struct Loaded {
     /// What to say without stopping: a file of what is remembered that does not read, a
     /// hunt table kept that is of another content.
     notes: Vec<AllyError>,
+    /// The thread that read all of the above: never the one that draws the window.
+    on: std::thread::ThreadId,
 }
 
 /// What a write of marks into one file came to.
@@ -525,6 +530,10 @@ pub struct App {
     last_window: Option<remember::Window>,
     /// The timelines what is remembered was put back for.
     remembered_for: Vec<PathBuf>,
+    /// The parts of what is remembered that were said not to read: said once.
+    unread_said: Vec<String>,
+    /// The thread that read the timeline open, its findings and the hunt's table.
+    pub loaded_on: Option<std::thread::ThreadId>,
     /// The filters saved under a name, as the value kept under `filters`.
     pub saved: serde_json::Value,
     /// The case of agentc00pr the timeline was taken to before.
@@ -671,6 +680,8 @@ impl App {
             home: None,
             kept_window: None,
             last_window: None,
+            unread_said: Vec::new(),
+            loaded_on: None,
             remembered_for: Vec::new(),
             saved: serde_json::Value::Null,
             agent_case: None,
@@ -769,7 +780,7 @@ impl App {
                     notes.extend(read.notes);
                     hunt_read = read.spoken.map(|(_, spoken)| spoken);
                 }
-                Loaded { t, warnings, findings, hunt: hunt_read, kept, notes }
+                Loaded { t, warnings, findings, hunt: hunt_read, kept, notes, on: std::thread::current().id() }
             });
             let _ = tx.send(Msg::Loaded(generation, Box::new(loaded)));
             ctx.request_repaint();
@@ -799,6 +810,15 @@ impl App {
         let paths: Vec<PathBuf> = self.t.files.iter().map(|f| f.path.clone()).collect();
         let first_time = paths != self.remembered_for;
         let kept = l.kept;
+        // a part of what is remembered that this version does not read: said once, with
+        // where it is; it is not used, and every writing puts it back as it was found
+        if !kept.unread.is_empty() && kept.unread != self.unread_said {
+            let place = kept.home.as_ref().map(|h| h.to_string()).unwrap_or_default();
+            let e = AllyError::state(ErrorCode::StateUnread, remember::unread_said(&kept.unread, &place));
+            self.banner(Some(e.code()), e.to_string(), None);
+        }
+        self.unread_said = kept.unread;
+        self.loaded_on = Some(l.on);
         self.home = paths.first().cloned().zip(kept.home);
         if first_time {
             let given = if self.remembered_for.is_empty() { self.start.given } else { Given::default() };

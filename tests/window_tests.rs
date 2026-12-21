@@ -812,7 +812,7 @@ fn test_sources() -> String {
 
 #[test]
 fn every_code_of_the_window_and_the_tables_is_documented_and_has_a_test() {
-    assert_eq!(TABLE_CODES.len(), 87);
+    assert_eq!(TABLE_CODES.len(), 92);
     let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs").join("output.md")).unwrap();
     let tests = test_sources();
     let mut seen = std::collections::HashSet::new();
@@ -848,7 +848,7 @@ fn the_page_of_the_window_names_every_option_and_the_readme_points_to_it() {
     let help = out(&run(&["--help"]));
     for line in help.lines() {
         let Some(option) = line.trim_start().strip_prefix("--").map(|l| l.split([' ', '\n']).next().unwrap()) else { continue };
-        let is_ours = option.starts_with("ui") || ["filter-out", "density-out", "density-bucket", "folders-out", "folders-depth", "findings-out", "mark", "note", "mark-all", "mark-limit", "to-agentc00pr", "agentc00pr-name", "use-filter", "state", "state-part", "state-out", "list-filters", "save-filter", "rename-filter", "delete-filter"].contains(&option);
+        let is_ours = option.starts_with("ui") || ["filter-out", "density-out", "density-bucket", "folders-out", "folders-depth", "findings-out", "mark", "note", "mark-all", "mark-limit", "to-agentc00pr", "agentc00pr-name", "use-filter", "state", "state-part", "state-out", "state-adopt", "state-json", "list-filters", "save-filter", "rename-filter", "delete-filter"].contains(&option);
         if is_ours && line.starts_with("      --") {
             assert!(page.contains(&format!("--{option}")), "docs/window.md does not name --{option}");
         }

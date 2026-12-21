@@ -2181,6 +2181,104 @@ fn a_picture_of_the_window_reads_what_is_remembered_and_writes_nothing() {
     assert!(w.app.banners.is_empty());
 }
 
+/// The hunt's own table (rank, p, q, signature and evidence of every record tested) comes
+/// from the evidence and the baseline of a run: the 19 columns of a timeline do not hold it,
+/// so it cannot be worked out from the timeline alone, and nothing is made in its place.
+/// What the Hunt view needs with no table, the list of the records flagged, is worked out
+/// from the rows, on the thread that reads the timeline.
+#[test]
+fn with_no_table_kept_or_a_stale_one_the_findings_come_from_the_rows_read_off_the_windows_thread() {
+    let d = dir("win_hunt_lazy");
+    let p = write(&d, "WS01.csv", &body(40, "\n"));
+    // nothing kept, nothing beside
+    let w = again(&p);
+    assert_eq!(w.app.findings.len(), 8, "the records the rows say the hunt flagged");
+    assert!(w.app.findings.iter().all(|f| f.tested.is_none()), "with no rank, p or q: those are the table's");
+    assert!(w.app.hunt_table.is_none() && w.app.banners.is_empty());
+    assert!(w.app.loaded_on.is_some_and(|t| t != std::thread::current().id()), "read by a thread that is not the one drawing");
+    drop(w);
+    assert_eq!(names(&d), ["WS01.csv"], "nothing was made in the place of the table");
+    // a table kept of another content: said, not used, not written over, and the findings are there all the same
+    crate::sheet::hunttable::keep(&p, &format!("{}\n", crate::hunt::HUNT_HEADER)).unwrap();
+    std::fs::write(&p, body(50, "\n")).unwrap();
+    let kept = std::fs::read(d.join("WS01.allymacb")).unwrap();
+    let w = again(&p);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateStale]);
+    assert_eq!(w.app.findings.len(), 10);
+    assert!(w.app.hunt_table.is_none() && w.app.findings.iter().all(|f| f.tested.is_none()));
+    assert!(w.app.loaded_on.is_some_and(|t| t != std::thread::current().id()));
+    drop(w);
+    assert_eq!(std::fs::read(d.join("WS01.allymacb")).unwrap(), kept, "the stale table stays as it is: only a run over the evidence makes another");
+    // a picture reads the same and writes nothing
+    let shot = d.join("shot.png");
+    picture_within(StartOptions { timelines: vec![p.clone()], view: View::Hunt, shot: Some(shot.clone()), shot_after: Some(0.0), shot_scale: 1.0, ..Default::default() }, std::time::Duration::from_secs(60)).unwrap();
+    assert!(shot.is_file());
+    assert_eq!(std::fs::read(d.join("WS01.allymacb")).unwrap(), kept);
+    assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv", "shot.png"]);
+}
+
+#[test]
+fn a_part_of_what_is_remembered_that_does_not_read_is_said_once_and_written_back_as_found() {
+    let d = dir("win_state_unread");
+    let p = write(&d, "WS01.csv", &body(60, "\n"));
+    let home = d.join("WS01.allymacb");
+    // as a later allymacb could leave it: a span and a view this one does not know, among parts it reads
+    let found = serde_json::json!({
+        "timeline": "WS01.csv",
+        "window": {"view": "graph", "span": "decade", "filter": "temp", "newest_first": true, "widths": {"size": "wide", "file_name": 400}, "quick": {"hunt": "certain", "hosts": ["WS01"]}, "later": [1]},
+        "filters": [{"name": "new kind", "filter": {"all": ["x"]}}, {"name": "exe", "filter": ".exe"}],
+        "theirs": {"deep": [1, {"x": 2}]}
+    });
+    std::fs::write(&home, found.to_string()).unwrap();
+    let mut w = again(&p);
+    // said once, with its code and the parts by name; the rest is in use
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateUnread]);
+    let said = w.app.banners[0].text.clone();
+    for part in ["`window.view`", "`window.span`", "`window.widths.size`", "`window.quick.hunt`", "`filters[0]`", "WS01.allymacb", "written back as found"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(w.app.view, View::Timeline);
+    assert_eq!(w.app.expr, "temp");
+    assert!(w.app.newest_first);
+    assert_eq!(w.app.quick.hosts.iter().cloned().collect::<Vec<_>>(), ["WS01"]);
+    assert!(w.app.quick.hunt.is_empty());
+    assert_eq!(w.app.saved_filters().iter().map(|f| f.name.clone()).collect::<Vec<_>>(), ["exe"]);
+    // the window is changed in every part, and one filter saved: the parts that do not read are as found
+    w.app.banners.clear();
+    w.app.do_action(Action::View(View::Hunt));
+    w.settle();
+    w.app.expr = ".exe".to_string();
+    w.app.refilter();
+    w.app.do_action(Action::Order);
+    w.app.widths.insert(Col::Size, 222.0);
+    w.app.do_action(Action::Span(SpanMode::Whole));
+    w.settle();
+    w.app.saved_op(FilterOp::Save(Saved { name: "txt".into(), filter: ".txt".into(), ..Default::default() })).unwrap();
+    assert!(matches!(w.app.saved_op(FilterOp::Save(Saved { name: "New Kind".into(), filter: "x".into(), ..Default::default() })), Err(remember::Problem::Unread(_))));
+    w.settle();
+    assert!(!w.app.newest_first);
+    drop(w);
+    let v = json_in(&home);
+    assert_eq!(v["window"]["view"], "graph");
+    assert_eq!(v["window"]["span"], "decade");
+    assert_eq!(v["window"]["widths"]["size"], "wide");
+    assert_eq!(v["window"]["widths"]["file_name"], 400);
+    assert_eq!(v["window"]["quick"], serde_json::json!({"hunt": "certain", "hosts": ["WS01"]}));
+    assert_eq!(v["window"]["later"], serde_json::json!([1]));
+    assert_eq!(v["window"]["filter"], ".exe", "what reads follows the window");
+    assert!(v["window"].get("newest_first").is_none());
+    assert_eq!(v["filters"], serde_json::json!([{"name": "new kind", "filter": {"all": ["x"]}}, {"name": "exe", "filter": ".exe"}, {"name": "txt", "filter": ".txt"}]));
+    assert_eq!(v["theirs"], found["theirs"]);
+    // opened again: said again for this new window, once, and not again when the files are read again
+    let mut w = again(&p);
+    assert_eq!(w.banner_codes(), vec![ErrorCode::StateUnread]);
+    w.app.banners.clear();
+    w.app.reload();
+    w.settle();
+    assert!(w.banner_codes().is_empty(), "{:?}", w.app.banners.iter().map(|b| b.text.clone()).collect::<Vec<_>>());
+    assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv"]);
+}
+
 #[test]
 fn a_hunt_table_kept_of_another_content_is_said_with_err_state_stale() {
     let d = dir("win_state_stale");

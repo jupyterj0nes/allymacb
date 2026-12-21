@@ -314,6 +314,66 @@ pub struct Cli {
     #[arg(long = "delete-filter", value_name = "NAME", help_heading = "What is remembered of a timeline (no window)")]
     pub delete_filter: Option<String>,
 
+    /// With --state: take files an older allymacb wrote for a timeline into what is kept
+    /// for the timeline of --state: its BASE.allymacb, or the case.agentc00pr of the
+    /// agentc00pr case it is inside of (the hunt's table: the cache/allymacb/ of that case).
+    /// The files can be in any folder and carry the name of another timeline: for a
+    /// timeline that was copied somewhere, give the files that were next to the original.
+    /// It is a copy: the files given are only read, never changed, moved or removed.
+    /// Several files go after one --state-adopt, or with --state-adopt again. Each is told
+    /// by the end of its name and checked by its content. NAME.hunt.csv (the table
+    /// --hunt-out wrote, kind hunt_table) goes under `hunt`, only when its header is the
+    /// one of that table and it speaks of at least one record the rows of this timeline
+    /// say the hunt flagged; the timeline is read for that check. NAME.allymacb
+    /// (allymacb's own file of the other timeline, kind state) and a per-timeline
+    /// NAME.agentc00pr (its `allymacb` object, kind agentc00pr_state) give each of their
+    /// keys (`window`, `filters`, `hunt`, any other), but for `timeline` and `agentc00pr`,
+    /// which name the other timeline and the case it was taken to; a `hunt` table in them
+    /// is taken only when its row count and content mark are the ones of this timeline. A
+    /// summary written by --resident-report is kind resident_report; any other file is
+    /// kind other. Each file ends in one outcome: `taken` (written, and read back to
+    /// check); `kept_existing` (the timeline already has that key: a key that is kept is
+    /// never written over, ERR_STATE_ADOPT_KEPT_17015); `empty` (no bytes, a table with no
+    /// line, no key to take, ERR_STATE_ADOPT_EMPTY_17016); `unreadable` (not there, not
+    /// text, not JSON: left alone, ERR_STATE_ADOPT_17003, and the other files are still
+    /// taken); `stale` (a hunt table of another timeline or of another content of this
+    /// one, ERR_STATE_STALE_17006); `not_mine` (not a file allymacb keeps things in:
+    /// another tool's, the case.agentc00pr of a whole case, a NAME.hunt.csv with another
+    /// header, ERR_STATE_ADOPT_NOT_MINE_17017); `document` (a --resident-report summary:
+    /// allymacb never reads it back, so where it goes is for whoever copies the timeline
+    /// to decide, ERR_STATE_ADOPT_DOCUMENT_17018); `not_written` (what is kept could not
+    /// be written, with the code of why: ERR_STATE_WRITE_17002, ERR_STATE_CORRUPT_17001,
+    /// ERR_STATE_BUSY_17004, ERR_STATE_OTHER_17007). A file with a part this allymacb
+    /// does not read (a word a later allymacb added) is taken as found and the part is
+    /// named (ERR_STATE_UNREAD_17014). The keys go in one writing under the lock of the
+    /// file, so other programs writing at the same moment lose nothing; when nothing is
+    /// taken nothing is written, so running it twice leaves every file as it was, byte for
+    /// byte. Exit code 0 when every file was taken or left for one of the reasons above; 2
+    /// when what is kept could not be written; 1 for a mistake in what was asked (the
+    /// timeline is not there). --state-json prints the result for a program.
+    /// Example: --state /cases/one/processed/WS01/allymacb/WS01.allymacb.csv --state-adopt
+    /// /results/WS01.hunt.csv /results/WS01.allymacb --state-json
+    #[arg(long = "state-adopt", value_name = "FILE", num_args = 1.., help_heading = "What is remembered of a timeline (no window)")]
+    pub state_adopt: Vec<PathBuf>,
+
+    /// With --state-adopt: print the result as one JSON object on standard output and
+    /// nothing else there (the lines for a person go to standard error):
+    /// {"allymacb_adopt": 1, "timeline": the CSV, "kept_in": the file what is kept is in,
+    /// "slot": the key of the timeline in the file of a case or null, "changed": whether
+    /// anything was written (that file, or the cache of the case for a table), "rev": the
+    /// count of writings of the file of a case (0 for BASE.allymacb, which keeps no count;
+    /// null when the file is not there),
+    /// "error": null or why what is kept could not be written, "files": [one object a
+    /// file given, in the order given]}. Each file: {"path": as given, "kind": hunt_table |
+    /// state | agentc00pr_state | resident_report | other, "outcome": taken |
+    /// kept_existing | empty | unreadable | not_mine | document | stale | not_written,
+    /// "code": the ERR_STATE code of why it was not taken or null when it was, "key": the
+    /// key it goes under (`hunt`) or null for a file of several keys, "keys_taken": [the
+    /// keys written], "keys_kept": [the keys the timeline already had], "unread": [the
+    /// parts this allymacb does not read, as `window.span`], "detail": a sentence}
+    #[arg(long = "state-json", help_heading = "What is remembered of a timeline (no window)")]
+    pub state_json: bool,
+
     /// With --state: add one to a number kept under KEY in the object of TOOL, TIMES
     /// times, each as one writing of its own. For the tests of the shared file with
     /// several processes

@@ -186,6 +186,11 @@ pub fn remember_case(timeline: &Path, folder: &str) {
         return;
     }
     let folder = folder.to_string();
+    // a note of before that this version does not read stays as it is: nothing is written over it
+    if super::statefile::read_all(timeline).ok().flatten().is_some_and(|m| !remember::agent_reads(m.get(remember::AGENT))) {
+        eprintln!("[!] [{}] the case {} was taken to is not noted with it: what is kept under `{}` is not of the kind this version reads, and is left as it is", super::statefile::code(super::statefile::Kind::Unread), timeline.display(), remember::AGENT);
+        return;
+    }
     if let Err(e) = super::statefile::change(timeline, &|m| {
         let v = remember::agent_case(m.get(remember::AGENT), &folder);
         m.insert(remember::AGENT.to_string(), v);

@@ -4,6 +4,7 @@
 //! `--density-out`, `--findings-out`, `--to-agentc00pr`) are built on these same pieces, so
 //! what one does the other does too. None of it needs the window: it is in every build.
 
+pub mod adopt;
 pub mod agentlink;
 pub mod filter;
 pub mod hunttable;

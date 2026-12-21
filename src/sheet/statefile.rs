@@ -35,7 +35,12 @@
 //!
 //! Files of before are taken in, checked and removed (see [`settle`]): a `BASE.<tool>`, a
 //! doubled name or a per-timeline `NAME.agentc00pr` (a layout tried before, one file of
-//! agentc00pr's for each timeline with the tool's part under its name).
+//! agentc00pr's for each timeline with the tool's part under its name). Files of before
+//! that are somewhere else, or of a timeline of another name, are taken in as a copy when
+//! they are named (`sheet::adopt`, on [`take`]).
+//!
+//! The object is read part by part (`sheet::remember`): a part that is not of the kind this
+//! version reads is said once ([`Kind::Unread`]), is not used, and is written back as found.
 
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -62,6 +67,7 @@ pub fn code(kind: Kind) -> &'static str {
         Kind::Part => C::StatePart,
         Kind::Other => C::StateOther,
         Kind::NoLock => C::StateNoLock,
+        Kind::Unread => C::StateUnread,
     }
     .as_str()
 }
@@ -77,6 +83,7 @@ impl From<Error> for crate::error::AllyError {
             Kind::Part => C::StatePart,
             Kind::Other => C::StateOther,
             Kind::NoLock => C::StateNoLock,
+            Kind::Unread => C::StateUnread,
         };
         crate::error::AllyError::state(code, e.text)
     }
@@ -133,6 +140,9 @@ pub enum Kind {
     Other,
     /// The folder gives no file locks (a warning).
     NoLock,
+    /// A part of what is kept is not of the kind this version reads: it is not used, and
+    /// is written back as found (a warning).
+    Unread,
 }
 
 /// A failure, with its kind and what to say of it.
@@ -758,6 +768,112 @@ pub fn keys_change(timeline: &Path, keys: Vec<(String, Value)>) -> impl Fn(&mut 
     })
 }
 
+// ---------------------------------------------------------------- keys taken from a file of before
+
+/// What [`take`] did with one key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Took {
+    /// Written: the timeline had nothing under the key.
+    Taken,
+    /// The timeline already had the key, which stays as it is; whether what it has is the
+    /// value given.
+    Kept(bool),
+    /// Not written: the writing failed, or did not read back the same.
+    Failed,
+}
+
+/// Writes keys into what the tool keeps of a timeline, each only when the timeline has
+/// nothing under it: a key that is kept is never written over. The keys of the object go
+/// in ONE writing under the lock of the file ([`update_at`]), where what is there is
+/// decided, so a program writing at the same moment loses nothing and no key is taken
+/// twice. Inside a case the keys of [`TABLE_KEYS`] go to the cache of the case. Every key
+/// written is read back. Nothing is written when every key is already there. What was done
+/// with each key comes back in the order given, with what went wrong when something did.
+pub fn take(timeline: &Path, home: &Home, pairs: &[(String, Value)]) -> (Vec<Took>, Option<Error>) {
+    let mut did = vec![Took::Failed; pairs.len()];
+    let mut error: Option<Error> = None;
+    let in_cache = |k: &str| home.in_case() && TABLE_KEYS.contains(&k);
+    // the tables of a timeline of a case: its cache file
+    if pairs.iter().any(|(k, _)| in_cache(k)) {
+        let before = cached_tables(timeline);
+        // (a file of before taken whole into the file of the case may have left one there)
+        let in_file = read_at(home).ok().flatten().unwrap_or_default();
+        let mut after = before.clone();
+        let mut mine = Vec::new();
+        for (i, (k, v)) in pairs.iter().enumerate().filter(|(_, (k, _))| in_cache(k)) {
+            match after.get(k).or_else(|| in_file.get(k)).filter(|had| !had.is_null()) {
+                Some(had) => did[i] = Took::Kept(had == v),
+                None => {
+                    after.insert(k.clone(), v.clone());
+                    mine.push(i);
+                }
+            }
+        }
+        if !mine.is_empty() {
+            match cache_tables(timeline, &after) {
+                Err(e) => error = Some(e),
+                Ok(()) => {
+                    let back = cached_tables(timeline);
+                    for i in mine {
+                        did[i] = match back.get(&pairs[i].0) {
+                            Some(b) if *b == pairs[i].1 => Took::Taken,
+                            // (another program wrote its own in the same instant: it stays)
+                            Some(_) => Took::Kept(false),
+                            None => {
+                                error = Some(fail(Kind::Adopt, format!("`{}` was written into {} and did not read back: nothing is taken for it", pairs[i].0, tables_place(timeline))));
+                                Took::Failed
+                            }
+                        };
+                    }
+                }
+            }
+        }
+    }
+    // the rest: one writing of the tool's object
+    let rest: Vec<usize> = (0..pairs.len()).filter(|i| !in_cache(&pairs[*i].0)).collect();
+    if rest.is_empty() {
+        return (did, error);
+    }
+    let name = timeline.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let seen: std::sync::Mutex<Vec<(usize, Took)>> = std::sync::Mutex::new(Vec::new());
+    let wrote = update_at(home, &|m| {
+        // (the routine may run this more than once: what counts is the last run)
+        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.clear();
+        let mut any = false;
+        for &i in &rest {
+            let (k, v) = &pairs[i];
+            match m.get(k) {
+                Some(had) if !had.is_null() => seen.push((i, Took::Kept(had == v))),
+                _ => {
+                    m.insert(k.clone(), v.clone());
+                    any = true;
+                    seen.push((i, Took::Taken));
+                }
+            }
+        }
+        if any && !m.contains_key("timeline") {
+            m.insert("timeline".to_string(), Value::from(name.clone()));
+        }
+    });
+    if let Err(e) = wrote {
+        return (did, Some(e));
+    }
+    let seen = seen.into_inner().unwrap_or_else(|e| e.into_inner());
+    // read back: every key taken is there as it was given
+    let back = if seen.iter().any(|(_, t)| *t == Took::Taken) { read_at(home).ok().flatten() } else { None };
+    for (i, took) in seen {
+        did[i] = match took {
+            Took::Taken if back.as_ref().and_then(|b| b.get(&pairs[i].0)) != Some(&pairs[i].1) => {
+                error = Some(fail(Kind::Adopt, format!("`{}` was written into {} and did not read back the same", pairs[i].0, home)));
+                Took::Failed
+            }
+            other => other,
+        };
+    }
+    (did, error)
+}
+
 // ---------------------------------------------------------------- the command line
 
 /// What `--state` says of a timeline: where the tool's part is kept and what it holds, one
@@ -795,6 +911,11 @@ pub fn describe(timeline: &Path) -> Vec<String> {
         Some(m) => {
             for (k, v) in &m {
                 out.push(format!("  {:<14} {}", k, summary(k, v)));
+            }
+            // the parts this version does not read: left as they are, the rest in use
+            let unread = super::remember::unread(&m);
+            if !unread.is_empty() {
+                out.push(fail(Kind::Unread, super::remember::unread_said(&unread, &home.file.display().to_string())).to_string());
             }
             let size = serde_json::to_string(&Value::Object(m.iter().filter(|(k, _)| !home.in_case() || !TABLE_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())).map_or(0, |t| t.len());
             out.push(format!("Size: {} bytes in {}", size, home.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
@@ -1367,6 +1488,62 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_taken_only_where_the_timeline_has_none_and_a_table_of_a_case_goes_to_its_cache() {
+        let pairs = |v: Value| -> Vec<(String, Value)> { v.as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.clone())).collect() };
+        // outside a case: one file, everything in it
+        let d = folder("take");
+        let t = d.join("WS01.csv");
+        let home = home_of(&t);
+        let (did, e) = take(&t, &home, &pairs(json!({"window": {"view": "hunt"}, TABLE: {"count": 2}})));
+        assert_eq!((did, e), (vec![Took::Taken, Took::Taken], None));
+        assert_eq!(on_disk(&home.file), json!({"timeline": "WS01.csv", "window": {"view": "hunt"}, TABLE: {"count": 2}}));
+        // what is there stays; what is not is taken; the same key twice is taken once
+        let bytes = std::fs::read(&home.file).unwrap();
+        let (did, e) = take(&t, &home, &[("window".to_string(), json!({"view": "folders"})), (TABLE.to_string(), json!({"count": 2})), ("later".to_string(), json!(1)), ("later".to_string(), json!(2))]);
+        assert_eq!((did, e), (vec![Took::Kept(false), Took::Kept(true), Took::Taken, Took::Kept(false)], None));
+        assert_eq!(on_disk(&home.file), json!({"timeline": "WS01.csv", "window": {"view": "hunt"}, TABLE: {"count": 2}, "later": 1}));
+        // nothing to take: not a byte is written
+        let bytes_after = std::fs::read(&home.file).unwrap();
+        assert_ne!(bytes, bytes_after);
+        let stamp = std::fs::metadata(&home.file).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (did, e) = take(&t, &home, &pairs(json!({"window": 1, "later": 1})));
+        assert_eq!((did, e), (vec![Took::Kept(true), Took::Kept(false)], None));
+        assert_eq!(std::fs::metadata(&home.file).unwrap().modified().unwrap(), stamp);
+        assert_eq!(take(&t, &home, &[]), (Vec::new(), None));
+        // a file that does not read: nothing is taken, and it is said
+        std::fs::write(&home.file, "{\"window\": ").unwrap();
+        let (did, e) = take(&t, &home, &pairs(json!({"window": 1})));
+        assert_eq!((did, e.map(|e| e.kind)), (vec![Took::Failed], Some(Kind::Corrupt)));
+        assert_eq!(std::fs::read_to_string(&home.file).unwrap(), "{\"window\": ");
+
+        // inside a case: the table to the cache of the case, the rest to its one file, in one writing
+        let (c, tool) = case("take_case");
+        let t = tool.join("WS01.csv");
+        let home = home_of(&t);
+        let (did, e) = take(&t, &home, &pairs(json!({TABLE: {"count": 2}, "window": {"view": "hunt"}, "filters": [1]})));
+        assert_eq!((did.len(), did.iter().all(|x| *x == Took::Taken), e), (3, true, None));
+        assert_eq!(on_disk(&c.join(CASE_FILE)), json!({"agentc00pr_file": 2, "rev": 1, "timelines": {slot_of("WS01.csv"): {TOOL: {"timeline": "WS01.csv", "window": {"view": "hunt"}, "filters": [1]}}}}));
+        assert_eq!(get(&t, TABLE), Some(json!({"count": 2})));
+        assert!(cache_path(&t).unwrap().is_file());
+        assert_eq!(names(&tool), Vec::<String>::new(), "nothing next to the timeline");
+        // again, and with another table: everything stays, nothing is written
+        let (did, e) = take(&t, &home, &[(TABLE.to_string(), json!({"count": 9})), ("window".to_string(), json!({"view": "hunt"}))]);
+        assert_eq!((did, e), (vec![Took::Kept(false), Took::Kept(true)], None));
+        assert_eq!(on_disk(&c.join(CASE_FILE))["rev"], 1);
+        assert_eq!(get(&t, TABLE), Some(json!({"count": 2})));
+        // a table alone makes no entry in the file of the case
+        let t2 = tool.join("SRV01.csv");
+        let (did, e) = take(&t2, &home_of(&t2), &[(TABLE.to_string(), json!({"count": 5}))]);
+        assert_eq!((did, e), (vec![Took::Taken], None));
+        assert!(on_disk(&c.join(CASE_FILE))["timelines"].get(slot_of("SRV01.csv")).is_none());
+        assert_eq!(on_disk(&c.join(CASE_FILE))["rev"], 1);
+        for dir in [d, c] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn a_folder_that_gives_no_locks_is_said_once_with_its_code() {
         let d = folder("nolock_said");
         no_lock(&d.join(CASE_FILE));
@@ -1401,6 +1578,7 @@ mod tests {
             (Kind::Part, C::StatePart, "ERR_STATE_PART_17005"),
             (Kind::Other, C::StateOther, "ERR_STATE_OTHER_17007"),
             (Kind::NoLock, C::StateNoLock, "ERR_STATE_NO_LOCK_17009"),
+            (Kind::Unread, C::StateUnread, "ERR_STATE_UNREAD_17014"),
         ];
         for (kind, enum_code, id) in want {
             assert_eq!(code(kind), id);
