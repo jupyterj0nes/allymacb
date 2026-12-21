@@ -20,9 +20,9 @@
 # truth.json and run scripts/cross_examine.py, or check one timeline by hand with
 # scripts/check_carve_lab.py. scripts/carve_lab_cases.ps1 adds more cases.
 #
-# Everything happens inside C:\carve-lab and on the VHD; TRIM is restored at the end.
+# Everything happens inside C:\rf-carve and on the VHD; TRIM is restored at the end.
 $ErrorActionPreference = 'Stop'
-$root = 'C:\carve-lab'
+$root = 'C:\rf-carve'
 $vhd = "$root\work.vhd"
 $letter = 'V'
 $v = "${letter}:"

@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_copy_is_judged_in_the_hour_it_was_created_not_in_the_hour_of_its_source() {
-        // A lab case: hostname.exe copied to C:\ProgramData\svch0st.exe two weeks after
+        // The 2026-11-10 lab: hostname.exe copied to C:\ProgramData\svch0st.exe two weeks after
         // the installation. The copy keeps the change time of its source (in the installation
         // hour), its creation is the copy's. Judged in the creation hour, with the records
         // that changed then; never folded into the installation window.

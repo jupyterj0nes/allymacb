@@ -17,7 +17,6 @@ same rule.
 import collections
 import csv
 import datetime
-import os
 import re
 import sys
 
@@ -73,8 +72,7 @@ def main():
             changed, hits = per_hour[h]
             label = datetime.datetime.fromtimestamp(h * 3600, datetime.timezone.utc).strftime('%Y-%m-%dT%H')
             tables[kind].append((label, changed, sorted(hits.items())))
-        # the file's name alone: the folders of the machine it was measured on stay out of the source
-        sources_used.append(f'{kind}: {os.path.basename(path)} ({len(per_hour)} hours)')
+        sources_used.append(f'{kind}: {path} ({len(per_hour)} hours)')
         print(f'{kind}: {len(per_hour)} hours from {path}')
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('//! The hours of clean machines: the null of the hour test in [`crate::context`].\n')
