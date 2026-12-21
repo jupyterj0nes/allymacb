@@ -51,8 +51,8 @@ const STAMP_EVERY: f64 = 2.0;
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
     pub timelines: Vec<PathBuf>,
-    /// The hunt's own table (`--hunt-out`); without it, the one beside the first timeline
-    /// (`name.hunt.csv` for `name.csv`) is read when it is there.
+    /// The hunt's own table (`--hunt-out`); without it, the one kept with the first
+    /// timeline by the run that wrote it is read when it is of the content read now.
     pub hunt: Option<PathBuf>,
     pub view: View,
     pub from: Option<String>,
@@ -275,11 +275,12 @@ struct Kept {
     unread: Vec<String>,
 }
 
-/// Reads what is remembered of a timeline, on the thread that loads it. A window (`writes`)
-/// first puts what older versions left into its place; a picture reads it where it is. A
-/// file that does not read is said (`notes`) and gives no home: nothing is written to it.
+/// Reads what is remembered of a timeline, on the thread that loads it, from its one place
+/// and no other file. A window (`writes`) asks for the place it writes to, which gives the
+/// timeline `X.csv` its name when `X.<tool>.csv` has it; a picture writes nothing. A file
+/// that does not read is said (`notes`) and gives no home: nothing is written to it.
 fn read_kept(timeline: &Path, writes: bool, notes: &mut Vec<AllyError>) -> Kept {
-    let home = if writes { statefile::settle(timeline) } else { Ok(statefile::home_of(timeline)) };
+    let home = if writes { statefile::home_to_write(timeline) } else { Ok(statefile::home_of(timeline)) };
     let home = match home {
         Ok(h) => h,
         Err(e) => {
@@ -773,10 +774,10 @@ impl App {
                 let mut notes = Vec::new();
                 let (mut kept, mut hunt_read) = (Kept::default(), None);
                 // what is remembered of the first timeline, and the hunt's own table: the
-                // one named, the one kept with the timeline, or one an older run left beside it
+                // one named, or the one kept with the timeline
                 if let Some(first) = paths.first() {
                     kept = read_kept(first, writes, &mut notes);
-                    let read = crate::sheet::hunttable::read_for(first, hunt.as_deref(), &mut findings, writes && kept.home.is_some());
+                    let read = crate::sheet::hunttable::read_for(first, hunt.as_deref(), &mut findings);
                     notes.extend(read.notes);
                     hunt_read = read.spoken.map(|(_, spoken)| spoken);
                 }

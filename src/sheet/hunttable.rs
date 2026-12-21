@@ -8,9 +8,9 @@
 //! packed (`sheet::kepttable`), with the mark of the content of the timeline it is of.
 //! `--hunt-out FILE` still writes it as a CSV, for whoever wants the file.
 //!
-//! The window reads, in this order: the table named with `--ui-hunt`; the one kept, when
-//! it is of the content read now; a `NAME.hunt.csv` an older run left next to `NAME.csv`,
-//! which is taken into the one file, read back, and only then removed.
+//! The window reads the table named with `--ui-hunt`, or else the one kept, when it is of
+//! the content read now. No other file is looked at: a `NAME.hunt.csv` next to `NAME.csv`
+//! is a file like any other until it is named with `--ui-hunt`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,12 +21,6 @@ use crate::error::{AllyError, ErrorCode, Result};
 
 /// The key the table is kept under.
 pub const KEY: &str = "hunt";
-
-/// The file an older run was told to write next to the timeline: `WS01.hunt.csv` for
-/// `WS01.csv`.
-pub fn old_path(timeline: &Path) -> PathBuf {
-    timeline.with_extension("hunt.csv")
-}
 
 /// Keeps the table of the run that just wrote `timeline`. The content mark is read from
 /// the timeline as it is on disk.
@@ -50,8 +44,6 @@ pub enum From {
     Named,
     /// The one kept with the timeline.
     Kept,
-    /// A `NAME.hunt.csv` of before, read where it is or taken in.
-    Old,
 }
 
 /// What reading the hunt's table for the window gave.
@@ -61,14 +53,13 @@ pub struct Read {
     /// when there is no table.
     pub spoken: Option<(From, Result<usize>)>,
     /// What to tell the analyst without stopping: a table kept that is of another content,
-    /// one that does not read back, an old file that could not be taken in.
+    /// one that does not read back.
     pub notes: Vec<AllyError>,
 }
 
-/// Reads the hunt's table for the window onto `findings`. `adopt` says whether an old
-/// `NAME.hunt.csv` may be taken into the one file (a window does; a picture of the window,
-/// which writes nothing, reads it where it is).
-pub fn read_for(timeline: &Path, named: Option<&Path>, findings: &mut [Finding], adopt: bool) -> Read {
+/// Reads the hunt's table for the window onto `findings`: the one named, or else the one
+/// kept with the timeline. Nothing is written.
+pub fn read_for(timeline: &Path, named: Option<&Path>, findings: &mut [Finding]) -> Read {
     let mut out = Read::default();
     if let Some(h) = named {
         out.spoken = Some((From::Named, summary::read_hunt_table(h, findings)));
@@ -86,42 +77,7 @@ pub fn read_for(timeline: &Path, named: Option<&Path>, findings: &mut [Finding],
             Err(Unused::Unreadable(why)) => out.notes.push(AllyError::state(ErrorCode::StateTable, format!("{} ({})", why, place.display()))),
         }
     }
-    // a file of before, next to the timeline
-    let old = old_path(timeline);
-    if !old.is_file() {
-        return out;
-    }
-    match summary::read_hunt_table(&old, findings) {
-        Ok(spoken) => {
-            // only a table that speaks of this timeline is taken in, and only when nothing
-            // is kept under the key (a table of another content is not written over by an
-            // older file)
-            if adopt && spoken > 0 && statefile::get(timeline, KEY).is_none() {
-                if let Err(e) = take_in(timeline, &old) {
-                    out.notes.push(e);
-                }
-            }
-            out.spoken = Some((From::Old, Ok(spoken)));
-        }
-        // (a file under that name that is not a hunt table is somebody else's: left alone)
-        Err(_) => {}
-    }
     out
-}
-
-/// Takes an old `NAME.hunt.csv` into the one file, reads it back, and only when it reads
-/// the same removes it. A failure leaves the old file where it is.
-fn take_in(timeline: &Path, old: &Path) -> Result<()> {
-    let adopt = |why: String| AllyError::state(ErrorCode::StateAdopt, why);
-    let text = std::fs::read_to_string(old).map_err(|e| adopt(format!("{} cannot be read to be taken into {}: {}", old.display(), statefile::tables_place(timeline), e)))?;
-    let print = Print::of_file(timeline).map_err(|e| adopt(format!("{} cannot be read to take {} in: {}", timeline.display(), old.display(), e)))?;
-    let record = kepttable::record(&print, timeline, &text).map_err(|e| adopt(format!("{} could not be packed: {}", old.display(), e)))?;
-    statefile::set(timeline, KEY, record)?;
-    let back = statefile::get(timeline, KEY).and_then(|r| kepttable::text(&r).ok());
-    if back.as_deref() != Some(text.as_str()) {
-        return Err(adopt(format!("{} was copied into {} and did not read back the same: both are left as they are", old.display(), statefile::tables_place(timeline))));
-    }
-    std::fs::remove_file(old).map_err(|e| adopt(format!("{} is now in {} and could not be removed: {}", old.display(), statefile::tables_place(timeline), e)))
 }
 
 /// The text of the table kept for a timeline, as `--hunt-out` wrote it, for `--state-part
@@ -172,12 +128,12 @@ mod tests {
         let mut f = findings_of(&p);
         assert_eq!(f.len(), 8);
         // nothing kept, nothing beside: no table
-        let r = read_for(&p, None, &mut f, true);
+        let r = read_for(&p, None, &mut f);
         assert!(r.spoken.is_none() && r.notes.is_empty());
         assert_eq!(names(&d), ["WS01.csv"], "reading makes no file");
         keep(&p, &hunt_csv(40)).unwrap();
         assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv"]);
-        let r = read_for(&p, None, &mut f, true);
+        let r = read_for(&p, None, &mut f);
         assert!(matches!(r.spoken, Some((From::Kept, Ok(8)))), "{:?}", r.spoken.map(|s| s.1.map_err(|e| e.to_string())));
         assert!(f.iter().all(|x| x.tested.as_ref().is_some_and(|t| t.p == "0.0001" && t.evidence.starts_with("evidence, of "))));
         assert_eq!(text(&p).unwrap(), hunt_csv(40));
@@ -188,18 +144,18 @@ mod tests {
         };
         crate::sheet::marks::write_marks(&p, &[crate::sheet::marks::Patch { record, key, verdict: Some("confirmed".into()), notes: Some("seen".into()) }]).unwrap();
         assert!(std::fs::read_to_string(&p).unwrap().contains("confirmed"));
-        assert!(matches!(read_for(&p, None, &mut findings_of(&p), true).spoken, Some((From::Kept, Ok(8)))));
+        assert!(matches!(read_for(&p, None, &mut findings_of(&p)).spoken, Some((From::Kept, Ok(8)))));
         // the timeline written again with other rows: the table is of another content
         std::fs::write(&p, body(50, "\n")).unwrap();
         let mut f = findings_of(&p);
-        let r = read_for(&p, None, &mut f, true);
+        let r = read_for(&p, None, &mut f);
         assert!(r.spoken.is_none());
         assert_eq!(r.notes.len(), 1);
         assert!(r.notes[0].code() == ErrorCode::StateStale && r.notes[0].to_string().contains("40 rows then, 50 now"), "{}", r.notes[0]);
         assert_eq!(text(&p).unwrap_err().code(), ErrorCode::StateStale);
         // a run without the hunt forgets it
         forget(&p).unwrap();
-        assert!(read_for(&p, None, &mut f, true).notes.is_empty());
+        assert!(read_for(&p, None, &mut f).notes.is_empty());
         assert_eq!(text(&p).unwrap_err().code(), ErrorCode::StatePart);
         // a table that was cut says so and is not used
         keep(&p, &hunt_csv(50)).unwrap();
@@ -207,7 +163,7 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&home).unwrap()).unwrap();
         v["hunt"]["table"] = serde_json::json!("AAAA");
         std::fs::write(&home, v.to_string()).unwrap();
-        let r = read_for(&p, None, &mut f, true);
+        let r = read_for(&p, None, &mut f);
         assert!(r.spoken.is_none() && r.notes[0].code() == ErrorCode::StateTable, "{}", r.notes[0]);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -219,39 +175,28 @@ mod tests {
         keep(&p, &hunt_csv(40)).unwrap();
         let named = write(&d, "mine.csv", &hunt_csv(10));
         let mut f = findings_of(&p);
-        assert!(matches!(read_for(&p, Some(&named), &mut f, true).spoken, Some((From::Named, Ok(2)))));
+        assert!(matches!(read_for(&p, Some(&named), &mut f).spoken, Some((From::Named, Ok(2)))));
         let bad = write(&d, "bad.csv", "not,a,hunt\n");
-        let r = read_for(&p, Some(&bad), &mut f, true);
+        let r = read_for(&p, Some(&bad), &mut f);
         assert!(matches!(&r.spoken, Some((From::Named, Err(e))) if e.code() == ErrorCode::HuntTableInvalid));
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn an_old_table_beside_the_timeline_is_taken_in_and_then_removed() {
-        let d = dir("hunt_old");
+    fn a_table_beside_the_timeline_is_not_looked_at_until_it_is_named() {
+        let d = dir("hunt_beside");
         let p = write(&d, "WS01.csv", &body(40, "\n"));
-        let old = write(&d, "WS01.hunt.csv", &hunt_csv(40));
-        assert_eq!(old_path(&p), old);
-        // a picture of the window reads it where it is and writes nothing
+        let beside = write(&d, "WS01.hunt.csv", &hunt_csv(40));
         let mut f = findings_of(&p);
-        assert!(matches!(read_for(&p, None, &mut f, false).spoken, Some((From::Old, Ok(8)))));
+        let r = read_for(&p, None, &mut f);
+        assert!(r.spoken.is_none() && r.notes.is_empty());
+        assert!(f.iter().all(|x| x.tested.is_none()));
+        assert_eq!(text(&p).unwrap_err().code(), ErrorCode::StatePart);
+        assert_eq!(names(&d), ["WS01.csv", "WS01.hunt.csv"], "nothing made, nothing removed");
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), hunt_csv(40));
+        // named, it is the table read: an output the analyst names is theirs to give back
+        assert!(matches!(read_for(&p, Some(&beside), &mut f).spoken, Some((From::Named, Ok(8)))));
         assert_eq!(names(&d), ["WS01.csv", "WS01.hunt.csv"]);
-        // the window takes it in
-        let r = read_for(&p, None, &mut f, true);
-        assert!(matches!(r.spoken, Some((From::Old, Ok(8)))) && r.notes.is_empty());
-        assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv"], "one file next to the timeline");
-        assert_eq!(text(&p).unwrap(), hunt_csv(40), "not a byte of it changed");
-        assert!(matches!(read_for(&p, None, &mut f, true).spoken, Some((From::Kept, Ok(8)))));
-        // a file under that name that speaks of no record of this timeline stays where it is
-        let p2 = write(&d, "SRV01.csv", &body(40, "\n"));
-        let other = write(&d, "SRV01.hunt.csv", &hunt_csv(40).replace("meta=10", "meta=77"));
-        let r = read_for(&p2, None, &mut findings_of(&p2), true);
-        assert!(matches!(r.spoken, Some((From::Old, Ok(0)))));
-        assert!(other.is_file() && !d.join("SRV01.allymacb").exists());
-        // and one that is no hunt table at all is not touched, and nothing is said
-        std::fs::write(&other, "a,b\n1,2\n").unwrap();
-        let r = read_for(&p2, None, &mut findings_of(&p2), true);
-        assert!(r.spoken.is_none() && r.notes.is_empty() && other.is_file());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -262,18 +207,22 @@ mod tests {
         let tool = d.join("processed").join("WS01").join("allymacb");
         std::fs::create_dir_all(&tool).unwrap();
         let p = write(&tool, "WS01.csv", &body(40, "\n"));
-        write(&tool, "WS01.hunt.csv", &hunt_csv(40));
+        let beside = write(&tool, "WS01.hunt.csv", &hunt_csv(40));
         let mut f = findings_of(&p);
-        assert!(matches!(read_for(&p, None, &mut f, true).spoken, Some((From::Old, Ok(8)))));
-        assert_eq!(names(&tool), ["WS01.csv"], "next to the timeline: the CSV alone");
+        let r = read_for(&p, None, &mut f);
+        assert!(r.spoken.is_none() && r.notes.is_empty(), "a table next to the timeline is not looked at");
+        assert!(!d.join("cache").exists() && !d.join("case.agentc00pr").exists());
+        keep(&p, &hunt_csv(40)).unwrap();
+        assert_eq!(names(&tool), ["WS01.csv", "WS01.hunt.csv"], "next to the timeline: nothing made");
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), hunt_csv(40));
         let cache = d.join("cache").join("allymacb").join("processed").join("WS01").join("allymacb").join("WS01.csv.json");
         assert!(cache.is_file());
         // only a table is kept of this timeline: the file of the case has nothing to hold
         assert!(!d.join("case.agentc00pr").exists() || !std::fs::read_to_string(d.join("case.agentc00pr")).unwrap().contains("\"table\""));
-        assert!(matches!(read_for(&p, None, &mut f, true).spoken, Some((From::Kept, Ok(8)))));
+        assert!(matches!(read_for(&p, None, &mut f).spoken, Some((From::Kept, Ok(8)))));
         // the cache deleted: no table, and no complaint
         std::fs::remove_dir_all(d.join("cache")).unwrap();
-        let r = read_for(&p, None, &mut f, true);
+        let r = read_for(&p, None, &mut f);
         assert!(r.spoken.is_none() && r.notes.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -35,8 +35,6 @@ pub struct StateAsk {
     pub rename_filter: Option<String>,
     pub delete_filter: Option<String>,
     pub add: Option<String>,
-    pub adopt: Vec<PathBuf>,
-    pub json: bool,
     pub from: Option<String>,
     pub to: Option<String>,
     pub filters: Vec<String>,
@@ -109,8 +107,6 @@ fn state_options(cli: &Cli) -> Vec<&'static str> {
     add(cli.rename_filter.is_some(), "--rename-filter");
     add(cli.delete_filter.is_some(), "--delete-filter");
     add(cli.state_add.is_some(), "--state-add");
-    add(!cli.state_adopt.is_empty(), "--state-adopt");
-    add(cli.state_json, "--state-json");
     given
 }
 
@@ -200,15 +196,12 @@ pub fn plan(cli: &Cli) -> Result<Plan> {
         if !others.is_empty() {
             return Err(options(format!("--state cannot go with {}: it says what is remembered of one timeline (--state <CSV>) and reads neither rows nor evidence{}", others.join(", "), if cli.save_filter.is_none() && others.iter().any(|o| o.starts_with("--ui-f") || *o == "--ui-to") { ". --ui-filter, --ui-from and --ui-to go with it only to say what --save-filter saves" } else { "" })));
         }
-        let actions: Vec<&str> = state.iter().copied().filter(|o| *o != "--state-out" && *o != "--state-json").collect();
+        let actions: Vec<&str> = state.iter().copied().filter(|o| *o != "--state-out").collect();
         if actions.len() > 1 {
             return Err(options(format!("{} were given together: one of them at a time", actions.join(", "))));
         }
         if cli.state_out.is_some() && cli.state_part.is_none() {
             return Err(options("--state-out says where --state-part is written: it needs --state-part <NAME>".to_string()));
-        }
-        if cli.state_json && cli.state_adopt.is_empty() {
-            return Err(options("--state-json says how --state-adopt prints what it did: it needs --state-adopt <FILE>... (--state-part <NAME> already writes a part as JSON)".to_string()));
         }
         return Ok(Plan::State(Box::new(StateAsk {
             timeline: timeline.clone(),
@@ -219,8 +212,6 @@ pub fn plan(cli: &Cli) -> Result<Plan> {
             rename_filter: cli.rename_filter.clone(),
             delete_filter: cli.delete_filter.clone(),
             add: cli.state_add.clone(),
-            adopt: cli.state_adopt.clone(),
-            json: cli.state_json,
             from: cli.ui_from.clone(),
             to: cli.ui_to.clone(),
             filters: cli.ui_filter.clone(),
@@ -575,32 +566,6 @@ pub fn state(ask: &StateAsk, out: &mut dyn std::io::Write) -> Result<Vec<String>
             None => Err(AllyError::state(ErrorCode::StateWrite, "the saved filters were not changed")),
         }
     };
-    if !ask.adopt.is_empty() {
-        if !t.is_file() {
-            return Err(AllyError::state(ErrorCode::StateOptions, format!("--state-adopt takes files for a timeline that is there, and {} is not a file: name the timeline CSV with --state", t.display())));
-        }
-        let files: Vec<String> = ask.adopt.iter().map(|f| f.to_string_lossy().to_string()).collect();
-        let report = crate::sheet::adopt::adopt(t, &files);
-        if ask.json {
-            // the object alone on standard output; the lines for a person on standard error
-            let mut text = serde_json::to_string_pretty(&report.json()).unwrap_or_default();
-            text.push('\n');
-            out.write_all(text.as_bytes()).map_err(written)?;
-            for line in report.lines() {
-                eprintln!("{line}");
-            }
-        } else {
-            for line in report.lines() {
-                writeln!(out, "{line}").map_err(written)?;
-            }
-        }
-        let _ = out.flush();
-        // what is kept could not be written: the exit code says it (2)
-        return match report.error {
-            Some(e) => Err(e.into()),
-            None => Ok(Vec::new()),
-        };
-    }
     if let Some(spec) = &ask.add {
         let parts: Vec<&str> = spec.split(':').collect();
         let times = parts.get(2).and_then(|n| n.parse::<u64>().ok());

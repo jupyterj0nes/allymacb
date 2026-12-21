@@ -424,12 +424,17 @@ fn two_timelines_of_one_name_keep_each_its_own_file() {
     let t = timeline(&alone, "WS01.allymacb.csv", 10);
     done(&["--state", s(&t), "--save-filter", "x", "--ui-filter", "temp"]);
     assert_eq!(names(&alone), ["WS01.allymacb", "WS01.allymacb.csv"]);
-    // a file left under the doubled name by an older layout is read, and put right by the next writing
+    // the doubled name is this timeline's only while WS01.allymacb is the file of WS01.csv:
+    // with WS01.allymacb free, a file under the doubled name is not looked at
     std::fs::rename(alone.join("WS01.allymacb"), alone.join("WS01.allymacb.allymacb")).unwrap();
-    assert!(out(&done(&["--state", s(&t), "--list-filters"])).starts_with("x\t"), "read under its old name");
+    let doubled = std::fs::read(alone.join("WS01.allymacb.allymacb")).unwrap();
+    assert_eq!(out(&done(&["--state", s(&t), "--list-filters"])), "", "not read");
+    let said = out(&done(&["--state", s(&t)]));
+    assert!(said.contains("Nothing is kept yet") && !said.contains("WS01.allymacb.allymacb"), "{said}");
     done(&["--state", s(&t), "--save-filter", "y", "--ui-filter", "tasks"]);
-    assert_eq!(names(&alone), ["WS01.allymacb", "WS01.allymacb.csv"]);
-    assert_eq!(out(&done(&["--state", s(&t), "--list-filters"])).lines().count(), 2);
+    assert_eq!(names(&alone), ["WS01.allymacb", "WS01.allymacb.allymacb", "WS01.allymacb.csv"]);
+    assert_eq!(out(&done(&["--state", s(&t), "--list-filters"])).lines().count(), 1, "y alone");
+    assert_eq!(std::fs::read(alone.join("WS01.allymacb.allymacb")).unwrap(), doubled, "and not a byte of it changed");
 
     // a file that is of a timeline with no other name to go to is never written over
     let taken = folder("doubled_taken");
@@ -447,25 +452,164 @@ fn two_timelines_of_one_name_keep_each_its_own_file() {
     }
 }
 
+/// Every file under a folder with its bytes, to say that nothing in it changed.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push((p.clone(), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The places builds of before kept things in, next to the timeline `SRV01.allymacb.csv`
+/// in `dir`, each with something a build that read it would have shown: the hunt's table
+/// as a side file (`table`, the text of a real one), a per-timeline file of agentc00pr's
+/// with allymacb's part in it, the doubled name, and one more side file that is not JSON.
+/// `also_own` adds a `SRV01.allymacb`, the place of a timeline that is in no case, for a
+/// timeline that is in one.
+fn files_of_earlier_builds(dir: &Path, table: &str, also_own: bool) -> Vec<PathBuf> {
+    let part = r#"{"timeline": "SRV01.allymacb.csv", "window": {"view": "folders", "filter": "of-before"}, "filters": [{"name": "of before", "filter": "path:touched"}]}"#;
+    let mut files = vec![
+        ("SRV01.allymacb.hunt.csv", table.to_string()),
+        ("SRV01.allymacb.agentc00pr", format!(r#"{{"agentc00pr_file": 1, "allymacb": {part}, "masstin": {{"views": [1]}}}}"#)),
+        ("SRV01.allymacb.allymacb", part.to_string()),
+        ("SRV01.agentc00pr", "not json at all".to_string()),
+    ];
+    if also_own {
+        files.push(("SRV01.allymacb", part.to_string()));
+    }
+    files
+        .into_iter()
+        .map(|(name, text)| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        })
+        .collect()
+}
+
+/// Everything that reads what is kept of `csv`, through the binary, finds nothing: no
+/// filter, no part, no table, no window left on another view. And what every run said
+/// named none of the places of before.
+fn nothing_of_before_is_read(csv: &Path, with_table: &str, shot: &Path) {
+    let mut said = String::new();
+    let mut run = |args: &[&str], exit: i32, code: &str| -> String {
+        let o = ally(args);
+        let text = format!("{}{}", out(&o), err(&o));
+        assert_eq!(o.status.code(), Some(exit), "{args:?}\n{text}");
+        assert!(text.contains(code), "{args:?} should say {code}:\n{text}");
+        said.push_str(&text);
+        out(&o)
+    };
+    assert!(run(&["--state", s(csv)], 0, "Nothing is kept yet").starts_with("Kept in: "));
+    run(&["--state", s(csv), "--state-part", "all"], 1, "ERR_STATE_PART_17005");
+    run(&["--state", s(csv), "--state-part", "hunt-table"], 1, "ERR_STATE_PART_17005");
+    assert_eq!(run(&["--state", s(csv), "--list-filters"], 0, "0 saved filter(s)"), "");
+    run(&["-q", "--ui-timeline", s(csv), "--use-filter", "of before", "--filter-out", "-"], 1, "ERR_STATE_FILTER_NOT_FOUND_17012");
+    run(&["--state", s(csv), "--rename-filter", "of before=mine"], 1, "ERR_STATE_FILTER_NOT_FOUND_17012");
+    run(&["--state", s(csv), "--delete-filter", "of before"], 1, "ERR_STATE_FILTER_NOT_FOUND_17012");
+    // the findings come from the rows: what only the hunt's table has (rank, p, q) is not there
+    let findings = run(&["-q", "--ui-timeline", s(csv), "--findings-out", "-"], 0, "/srv/touched");
+    assert_eq!(findings.lines().count(), with_table.lines().count());
+    assert_ne!(findings, with_table, "the table next to the timeline was not read");
+    // a picture of the window, which is all of the window a test may open
+    if allymacb::desk::has_window() {
+        for view in ["timeline", "hunt"] {
+            run(&["--ui", "--ui-timeline", s(csv), "--ui-view", view, "--ui-renderer", "picture", "--ui-shot", s(shot), "--ui-shot-after", "0"], 0, "");
+            assert!(shot.is_file());
+            std::fs::remove_file(shot).unwrap();
+        }
+    }
+    for name in ["hunt.csv", "SRV01.allymacb.agentc00pr", "SRV01.allymacb.allymacb", "SRV01.agentc00pr", "of-before", "path:touched", "folders"] {
+        assert!(!said.contains(name), "`{name}` is said:\n{said}");
+    }
+}
+
 #[test]
-fn a_hunt_table_of_before_next_to_the_timeline_is_read_and_stays_until_the_window_takes_it_in() {
-    let d = folder("old_table");
-    let body = bodyfile(&d);
-    let csv = d.join("SRV01.csv");
-    // as a run of an older allymacb left things: the timeline and NAME.hunt.csv beside it
-    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--hunt-out", s(&d.join("SRV01.hunt.csv"))]);
+fn files_of_earlier_builds_next_to_a_timeline_outside_a_case_are_not_looked_at() {
+    let evidence = folder("earlier_plain_evidence");
+    let body = bodyfile(&evidence);
+    let d = folder("earlier_plain");
+    let csv = d.join("SRV01.allymacb.csv");
+    // a run with the hunt: the timeline, and the table as a file because it was asked for
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--hunt-out", s(&d.join("SRV01.allymacb.hunt.csv"))]);
+    let table = std::fs::read_to_string(d.join("SRV01.allymacb.hunt.csv")).unwrap();
+    let with_table = out(&done(&["-q", "--ui-timeline", s(&csv), "--findings-out", "-"]));
+    // nothing is kept of the timeline in its one place; the places of before all hold something
     std::fs::remove_file(d.join("SRV01.allymacb")).unwrap();
-    assert_eq!(names(&d), ["SRV01.csv", "SRV01.hunt.csv", "bodyfile.txt"]);
-    let table = std::fs::read_to_string(d.join("SRV01.hunt.csv")).unwrap();
-    // the tables with no window read it where it is and move nothing
-    let findings = out(&done(&["-q", "--ui-timeline", s(&csv), "--findings-out", "-"]));
-    assert!(findings.contains("/srv/touched"));
-    assert_eq!(names(&d), ["SRV01.csv", "SRV01.hunt.csv", "bodyfile.txt"]);
-    // it is not kept by allymacb yet, and --state says what is: nothing
+    let others = files_of_earlier_builds(&d, &table, false);
+    let before = snapshot(&d);
+    assert_eq!(names(&d), ["SRV01.agentc00pr", "SRV01.allymacb.agentc00pr", "SRV01.allymacb.allymacb", "SRV01.allymacb.csv", "SRV01.allymacb.hunt.csv"]);
+    nothing_of_before_is_read(&csv, &with_table, &evidence.join("shot.png"));
+    assert_eq!(snapshot(&d), before, "reading made nothing, moved nothing and changed nothing");
+    // a writing goes to BASE.allymacb, with nothing of theirs in it
+    done(&["-q", "--state", s(&csv), "--save-filter", "mine", "--ui-filter", "touched"]);
+    assert_eq!(json(&d.join("SRV01.allymacb")), serde_json::json!({"timeline": "SRV01.allymacb.csv", "filters": [{"name": "mine", "filter": "path:touched"}]}));
+    assert_eq!(out(&done(&["--state", s(&csv), "--list-filters"])).lines().count(), 1);
+    let said = out(&done(&["--state", s(&csv)]));
+    assert!(said.contains("1 saved filter(s): mine") && !said.contains("of before") && !said.contains("hunt.csv"), "{said}");
+    // a run that writes the timeline again keeps its table in the one file, and still
+    // leaves the others alone (the side file is written only when it is named)
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
+    for (path, bytes) in &before {
+        if others.contains(path) {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{} is byte for byte as it was", path.display());
+        }
+    }
+    assert_eq!(names(&d).len(), before.len() + 1, "one file made: {:?}", names(&d));
+    for dir in [d, evidence] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn files_of_earlier_builds_next_to_a_timeline_of_a_case_are_not_looked_at() {
+    let evidence = folder("earlier_case_evidence");
+    let body = bodyfile(&evidence);
+    let case = folder("earlier_case");
+    std::fs::write(case.join("case.json"), r#"{"name": "example"}"#).unwrap();
+    let tool = case.join("processed").join("SRV01").join("allymacb");
+    std::fs::create_dir_all(&tool).unwrap();
+    let csv = tool.join("SRV01.allymacb.csv");
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--hunt-out", s(&evidence.join("table.csv"))]);
+    let table = std::fs::read_to_string(evidence.join("table.csv")).unwrap();
+    let with_table = out(&done(&["-q", "--ui-timeline", s(&csv), "--findings-out", "-"]));
+    // nothing is kept in the case; next to the timeline, every place of before holds something
+    std::fs::remove_dir_all(case.join("cache")).unwrap();
+    let others = files_of_earlier_builds(&tool, &table, true);
+    assert_eq!(others.len(), 5);
+    let before = snapshot(&case);
+    assert_eq!(names(&case), ["case.json", "processed"]);
+    nothing_of_before_is_read(&csv, &with_table, &evidence.join("shot.png"));
+    assert_eq!(snapshot(&case), before, "reading made nothing, moved nothing and changed nothing");
+    // a writing goes to case.agentc00pr, with nothing of theirs in it, and no cache is made
+    done(&["-q", "--state", s(&csv), "--save-filter", "mine", "--ui-filter", "touched"]);
+    assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"]);
+    assert_eq!(json(&case.join("case.agentc00pr"))["timelines"][SLOT]["allymacb"], serde_json::json!({"timeline": "SRV01.allymacb.csv", "filters": [{"name": "mine", "filter": "path:touched"}]}));
     refused(&["--state", s(&csv), "--state-part", "hunt-table"], 1, "ERR_STATE_PART_17005");
-    assert_eq!(names(&d), ["SRV01.csv", "SRV01.hunt.csv", "bodyfile.txt"]);
-    assert_eq!(std::fs::read_to_string(d.join("SRV01.hunt.csv")).unwrap(), table);
-    let _ = std::fs::remove_dir_all(d);
+    // a run that writes the timeline again keeps its table in the cache of the case
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
+    assert_eq!(names(&case), ["cache", "case.agentc00pr", "case.json", "processed"]);
+    let after = snapshot(&tool);
+    assert_eq!(after.len(), 6, "next to the timeline: itself and the five that were there");
+    for (path, bytes) in &before {
+        if others.contains(path) {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{} is byte for byte as it was", path.display());
+        }
+    }
+    for dir in [case, evidence] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Held by the tests that start many processes writing one file: one of them at a time, so
@@ -542,61 +686,12 @@ fn several_processes_writing_the_file_of_a_case_at_once_lose_no_writing() {
     }
 }
 
-// ------------------------------------------------------------------ --state-adopt
+// ------------------------------------------------------------------ a timeline with things kept
 
-/// Every file under a folder with its bytes, to say that nothing in it changed.
-fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                out.push((p.clone(), std::fs::read(&p).unwrap()));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-/// `--state CSV --state-adopt FILE... --state-json`: the exit code and the object, which is
-/// all there is on standard output.
-fn adopt(csv: &Path, files: &[&Path]) -> (i32, serde_json::Value) {
-    let mut args = vec!["--state", s(csv), "--state-adopt"];
-    args.extend(files.iter().map(|f| s(f)));
-    args.push("--state-json");
-    let o = ally(&args);
-    let text = out(&o);
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("standard output is not one JSON object ({e}):\n{text}\n{}", err(&o)));
-    assert!(text.starts_with('{') && text.ends_with("}\n"), "{text}");
-    assert_eq!(v["allymacb_adopt"], 1);
-    assert_eq!(v["files"].as_array().unwrap().len(), files.len(), "one object a file given");
-    for (f, given) in v["files"].as_array().unwrap().iter().zip(files) {
-        assert_eq!(f["path"], s(given), "the path as it was given, in the order given");
-        for k in ["kind", "outcome", "code", "key", "keys_taken", "keys_kept", "unread", "detail"] {
-            assert!(f.get(k).is_some(), "{k} is in every file: {f}");
-        }
-        assert!(["taken", "kept_existing", "empty", "unreadable", "not_mine", "document", "stale", "not_written"].contains(&f["outcome"].as_str().unwrap()), "{f}");
-        assert_eq!(f["code"].is_null(), f["outcome"] == "taken", "a code for every file that was not taken, none for one that was: {f}");
-    }
-    assert!(err(&o).contains("Kept in: "), "the lines for a person are on standard error: {}", err(&o));
-    (o.status.code().unwrap(), v)
-}
-
-fn outcomes(v: &serde_json::Value) -> Vec<(String, String)> {
-    v["files"].as_array().unwrap().iter().map(|f| (f["outcome"].as_str().unwrap().to_string(), f["code"].as_str().unwrap_or("").to_string())).collect()
-}
-
-fn strings(v: &serde_json::Value) -> Vec<String> {
-    v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
-}
-
-/// What an older allymacb left in a results folder for `SRV01.csv`: the timeline, the
-/// hunt's table beside it (`SRV01.hunt.csv`) and allymacb's own file with the same table
-/// packed, a saved filter and how the window was left. The folder and the text of the table.
+/// A folder with what a run with the hunt and a session leave for `SRV01.csv`: the
+/// timeline, allymacb's own file with the hunt's table packed, a saved filter and how the
+/// window was left, and the table as a file, as `--hunt-out` writes it when it is asked
+/// for. The folder and the text of the table.
 fn origin(tag: &str) -> (PathBuf, String) {
     let d = folder(tag);
     let body = bodyfile(&d);
@@ -630,304 +725,34 @@ fn case_with_copy(tag: &str, from: &Path) -> (PathBuf, PathBuf) {
 const SLOT: &str = "processed/SRV01/allymacb/SRV01.allymacb.csv";
 
 #[test]
-fn adopt_takes_every_kind_into_the_case_from_another_folder_and_name_and_leaves_the_files_given_as_they_were() {
-    let (old, table) = origin("adopt_origin");
-    // more of what a results folder can hold: a per-timeline file of agentc00pr's of before,
-    // a summary of --resident-report, the file of another tool, the file of a whole case
-    std::fs::write(old.join("SRV01.agentc00pr"), r#"{"agentc00pr_file": 1, "allymacb": {"timeline": "SRV01.csv", "filters": [{"name": "of the agent file", "filter": "x"}], "pinned": {"a": 1}}, "masstin": {"views": [1]}}"#).unwrap();
-    std::fs::write(old.join("resident.txt"), "=== Resident Files Extraction Summary ===\nDestination: out\nTotal resident files extracted: 3\n").unwrap();
-    std::fs::write(old.join("SRV01.masstin"), r#"{"views": [1]}"#).unwrap();
-    std::fs::write(old.join("case.agentc00pr"), r#"{"agentc00pr_file": 2, "timelines": {}}"#).unwrap();
-    let (case, csv) = case_with_copy("adopt_case", &old);
-    let tool = csv.parent().unwrap().to_path_buf();
-    // the file of the case as agentc00pr and another tool left it
-    std::fs::write(case.join("case.agentc00pr"), format!(r#"{{"agentc00pr_file": 2, "rev": 7, "agentc00pr": {{"opened": 3}}, "timelines": {{"{SLOT}": {{"caarea": {{"window": {{"view": "tree"}}}}}}, "other.csv": {{"masstin": {{"notes": [1]}}}}}}}}"#)).unwrap();
-    let before = snapshot(&old);
-    let given = [old.join("SRV01.hunt.csv"), old.join("SRV01.allymacb"), old.join("SRV01.agentc00pr"), old.join("resident.txt"), old.join("SRV01.masstin"), old.join("case.agentc00pr")];
-    let given: Vec<&Path> = given.iter().map(|p| p.as_path()).collect();
-
-    let (exit, report) = adopt(&csv, &given);
-    assert_eq!(exit, 0, "{report}");
-    assert_eq!(report["timeline"], s(&std::fs::canonicalize(&csv).unwrap()));
-    assert_eq!(report["kept_in"], s(&case.join("case.agentc00pr")));
-    assert_eq!(report["slot"], SLOT);
-    assert_eq!((report["changed"].clone(), report["rev"].clone(), report["error"].clone()), (serde_json::json!(true), serde_json::json!(8), serde_json::Value::Null), "one writing for all the files");
-    let kinds: Vec<&str> = report["files"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["hunt_table", "state", "agentc00pr_state", "resident_report", "other", "agentc00pr_state"]);
-    assert_eq!(outcomes(&report), [("taken", ""), ("taken", ""), ("taken", ""), ("document", "ERR_STATE_ADOPT_DOCUMENT_17018"), ("not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"), ("not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017")].map(|(a, b)| (a.to_string(), b.to_string())));
-    let files = report["files"].as_array().unwrap();
-    // the table: under its key, in the cache of the case
-    assert_eq!((files[0]["key"].clone(), strings(&files[0]["keys_taken"])), (serde_json::json!("hunt"), vec!["hunt".to_string()]));
-    assert!(files[0]["detail"].as_str().unwrap().contains("cache"), "{}", files[0]["detail"]);
-    // allymacb's own file: its keys but for the ones that name the other timeline; the table in it is the one just taken
-    assert_eq!(files[1]["key"], serde_json::Value::Null);
-    assert_eq!(strings(&files[1]["keys_taken"]), ["filters", "theirs", "window"]);
-    assert_eq!(strings(&files[1]["keys_kept"]), ["hunt"]);
-    // the per-timeline file of agentc00pr's: allymacb's object alone, and not over what was just taken
-    assert_eq!(strings(&files[2]["keys_taken"]), ["pinned"]);
-    assert_eq!(strings(&files[2]["keys_kept"]), ["filters"]);
-
-    // the files given are as they were, byte for byte, and nothing is next to the timeline
-    assert_eq!(snapshot(&old), before);
-    assert_eq!(names(&tool), ["SRV01.allymacb.csv"]);
-    assert_eq!(names(&case), ["cache", "case.agentc00pr", "case.json", "processed"]);
-    assert_eq!(std::fs::read_to_string(case.join("case.json")).unwrap(), r#"{"name": "example"}"#);
-    // what is in the file of the case: allymacb's object of this timeline, the rest as found
-    let whole = json(&case.join("case.agentc00pr"));
-    assert_eq!((whole["agentc00pr"].clone(), whole["agentc00pr_file"].clone(), whole["rev"].clone()), (serde_json::json!({"opened": 3}), serde_json::json!(2), serde_json::json!(8)));
-    assert_eq!(whole["timelines"]["other.csv"], serde_json::json!({"masstin": {"notes": [1]}}));
-    assert_eq!(whole["timelines"][SLOT]["caarea"], serde_json::json!({"window": {"view": "tree"}}));
-    let mine = &whole["timelines"][SLOT]["allymacb"];
-    assert_eq!(mine["timeline"], "SRV01.allymacb.csv", "it names this timeline, not the one the files were of");
-    assert!(mine.get("agentc00pr").is_none(), "the case the other timeline was taken to is not this one's");
-    assert!(mine.get("hunt").is_none(), "the table is not in the file every tool reads");
-    assert_eq!(mine["filters"], serde_json::json!([{"name": "touched", "filter": "path:touched"}]));
-    assert_eq!(mine["theirs"], serde_json::json!([1, 2, 3]));
-    assert_eq!(mine["pinned"], serde_json::json!({"a": 1}));
-    assert_eq!(mine["window"], serde_json::json!({"view": "hunt", "filter": "srv", "row": {"file": "SRV01.allymacb.csv", "record": 3, "key": 77}, "later": {"deep": [1, {"x": 2}]}}), "as found, the row picked named with this timeline's file");
-    // and it is used from there: the table byte for byte, the findings with their rank and p, the saved filter
-    assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
-    let with_kept = out(&done(&["-q", "--ui-timeline", s(&csv), "--findings-out", "-"]));
-    let with_named = out(&done(&["-q", "--ui-timeline", s(&csv), "--ui-hunt", s(&old.join("SRV01.hunt.csv")), "--findings-out", "-"]));
-    assert_eq!(with_kept, with_named);
-    assert!(out(&done(&["--state", s(&csv), "--list-filters"])).starts_with("touched\t"));
-
-    // a second run changes nothing: the same bytes, the same rev
-    let kept = snapshot(&case);
-    let (exit, report) = adopt(&csv, &given);
-    assert_eq!(exit, 0);
-    assert_eq!((report["changed"].clone(), report["rev"].clone()), (serde_json::json!(false), serde_json::json!(8)));
-    let kept_code = "ERR_STATE_ADOPT_KEPT_17015";
-    assert_eq!(outcomes(&report)[..3], [("kept_existing", kept_code), ("kept_existing", kept_code), ("kept_existing", kept_code)].map(|(a, b)| (a.to_string(), b.to_string())));
-    assert!(report["files"][0]["detail"].as_str().unwrap().contains("the same as the file's"), "{}", report["files"][0]["detail"]);
-    assert_eq!(strings(&report["files"][1]["keys_kept"]), ["filters", "hunt", "theirs", "window"]);
-    assert_eq!(snapshot(&case), kept);
-    assert_eq!(snapshot(&old), before);
-    for dir in [old, case] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_outside_a_case_writes_the_own_file_and_says_it_to_a_person() {
-    let (old, table) = origin("adopt_plain_origin");
-    let d = folder("adopt_plain");
-    let csv = d.join("copy of srv.csv");
-    std::fs::copy(old.join("SRV01.csv"), &csv).unwrap();
-    let before = snapshot(&old);
-    // for a person: lines on standard output, nothing of JSON
-    let o = done(&["--state", s(&csv), "--state-adopt", s(&old.join("SRV01.allymacb"))]);
-    let said = out(&o);
-    assert!(said.contains(&format!("Kept in: {}", d.join("copy of srv.allymacb").display())), "{said}");
-    assert!(said.contains("SRV01.allymacb: taken: read into") && said.contains("`filters`, `hunt`, `theirs`, `window`") && said.contains("1 of 1 file(s) taken; the files given are as they were"), "{said}");
-    assert!(!said.contains("allymacb_adopt"));
-    assert_eq!(names(&d), ["copy of srv.allymacb", "copy of srv.csv"], "the timeline and one file");
-    let own = json(&d.join("copy of srv.allymacb"));
-    assert_eq!(own["timeline"], "copy of srv.csv");
-    assert!(own.get("agentc00pr").is_none());
-    assert_eq!(own["hunt"]["of"]["timeline"], "copy of srv.csv", "the table packed in the file is taken as the table of this timeline");
-    assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
-    assert_eq!(snapshot(&old), before);
-    // the table beside the original, after it: the timeline has one, which stays
-    let bytes = std::fs::read(d.join("copy of srv.allymacb")).unwrap();
-    let (exit, report) = adopt(&csv, &[&old.join("SRV01.hunt.csv")]);
-    assert_eq!((exit, outcomes(&report)), (0, vec![("kept_existing".to_string(), "ERR_STATE_ADOPT_KEPT_17015".to_string())]));
-    assert_eq!((report["slot"].clone(), report["changed"].clone(), report["rev"].clone()), (serde_json::Value::Null, serde_json::json!(false), serde_json::json!(0)), "no slot outside a case, and a file of allymacb's own counts no writings");
-    assert_eq!(std::fs::read(d.join("copy of srv.allymacb")).unwrap(), bytes);
-    // the table alone, for a timeline nothing is kept of yet: the own file is made for it
-    let d2 = folder("adopt_plain_table");
-    let csv2 = d2.join("WS01.csv");
-    std::fs::copy(old.join("SRV01.csv"), &csv2).unwrap();
-    let (exit, report) = adopt(&csv2, &[&old.join("SRV01.hunt.csv")]);
-    assert_eq!((exit, outcomes(&report)), (0, vec![("taken".to_string(), String::new())]));
-    assert_eq!(report["kept_in"], s(&d2.join("WS01.allymacb")));
-    assert_eq!(names(&d2), ["WS01.allymacb", "WS01.csv"]);
-    assert_eq!(out(&done(&["--state", s(&csv2), "--state-part", "hunt-table"])), table);
-    assert_eq!(snapshot(&old), before);
-    for dir in [old, d, d2] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_leaves_alone_what_is_absent_empty_corrupt_or_of_another_timeline_and_still_takes_the_rest() {
-    let (old, table) = origin("adopt_bad_origin");
-    let (case, csv) = case_with_copy("adopt_bad_case", &old);
-    let bad = folder("adopt_bad");
-    let w = |name: &str, bytes: &[u8]| {
-        let p = bad.join(name);
-        std::fs::write(&p, bytes).unwrap();
-        p
-    };
-    let header = table.lines().next().unwrap().to_string();
-    let kept_table = json(&old.join("SRV01.allymacb"))["hunt"].clone();
-    let mut cut = kept_table.clone();
-    cut["table"] = serde_json::json!("AAAA");
-    let mut other_content = kept_table.clone();
-    other_content["of"]["rows"] = serde_json::json!(3);
-    std::fs::create_dir_all(bad.join("folder.allymacb")).unwrap();
-    let cases: Vec<(PathBuf, &str, &str, &str)> = vec![
-        (bad.join("none.hunt.csv"), "hunt_table", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("zero.hunt.csv", b""), "hunt_table", "empty", "ERR_STATE_ADOPT_EMPTY_17016"),
-        (w("blank.hunt.csv", b"\n\n  \n"), "hunt_table", "empty", "ERR_STATE_ADOPT_EMPTY_17016"),
-        (w("header.hunt.csv", format!("{header}\n").as_bytes()), "hunt_table", "empty", "ERR_STATE_ADOPT_EMPTY_17016"),
-        (w("another.hunt.csv", b"a,b\n1,2\n"), "hunt_table", "not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"),
-        (w("bytes.hunt.csv", &[0xff, 0xfe, 0x00, 0x9f, 0x92]), "hunt_table", "unreadable", "ERR_STATE_ADOPT_17003"),
-        // the table of another timeline: its records are not among the ones flagged here
-        (w("WS09.hunt.csv", table.replace("meta=9", "meta=5559").as_bytes()), "hunt_table", "stale", "ERR_STATE_STALE_17006"),
-        (bad.join("none.allymacb"), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (bad.join("folder.allymacb"), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("zero.allymacb", b""), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("cut.allymacb", b"{\"window\": "), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("list.allymacb", b"[1, 2]"), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("nothing.allymacb", b"{}"), "state", "empty", "ERR_STATE_ADOPT_EMPTY_17016"),
-        (w("name.allymacb", br#"{"timeline": "WS09.csv", "agentc00pr": {"case": "/cases/x"}, "window": null}"#), "state", "empty", "ERR_STATE_ADOPT_EMPTY_17016"),
-        // a table packed in a state file, of another content of the timeline, and one that does not unpack
-        (w("content.allymacb", serde_json::json!({"timeline": "WS09.csv", "hunt": other_content}).to_string().as_bytes()), "state", "stale", "ERR_STATE_STALE_17006"),
-        (w("packed.allymacb", serde_json::json!({"timeline": "WS09.csv", "hunt": cut}).to_string().as_bytes()), "state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("masstin.agentc00pr", br#"{"agentc00pr_file": 1, "masstin": {"views": [1]}}"#), "agentc00pr_state", "not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"),
-        (w("odd.agentc00pr", br#"{"agentc00pr_file": 1, "allymacb": [1, 2]}"#), "agentc00pr_state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("words.agentc00pr", b"not json at all"), "agentc00pr_state", "unreadable", "ERR_STATE_ADOPT_17003"),
-        (w("WS09.views.json", br#"{"views": []}"#), "other", "not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"),
-        (bad.join("no such file.txt"), "other", "not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"),
-        (w("timeline.csv", std::fs::read(&csv).unwrap().as_slice()), "other", "not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017"),
-        // and among them one that is good, with a table of another content beside a filter
-        (w("good.allymacb", serde_json::json!({"timeline": "WS09.csv", "filters": [{"name": "exe", "filter": ".exe"}], "hunt": json(&bad.join("content.allymacb"))["hunt"].clone()}).to_string().as_bytes()), "state", "taken", ""),
-    ];
-    let before = snapshot(&bad);
-    let given: Vec<&Path> = cases.iter().map(|c| c.0.as_path()).collect();
-    let (exit, report) = adopt(&csv, &given);
-    assert_eq!(exit, 0, "every file was taken or left for a reason that is said: {report}");
-    for (f, (path, kind, outcome, code)) in report["files"].as_array().unwrap().iter().zip(&cases) {
-        assert_eq!((f["kind"].as_str().unwrap(), f["outcome"].as_str().unwrap(), f["code"].as_str().unwrap_or("")), (*kind, *outcome, *code), "{}: {f}", path.display());
-        assert!(f["detail"].as_str().unwrap().len() > 20, "{f}");
-    }
-    let good = report["files"].as_array().unwrap().last().unwrap();
-    assert_eq!(strings(&good["keys_taken"]), ["filters"]);
-    assert!(good["detail"].as_str().unwrap().contains("another content"), "the table left out is said: {good}");
-    assert_eq!((report["changed"].clone(), report["error"].clone(), report["rev"].clone()), (serde_json::json!(true), serde_json::Value::Null, serde_json::json!(1)));
-    assert_eq!(snapshot(&bad), before, "not a byte of any of them changed");
-    assert_eq!(names(&case), ["case.agentc00pr", "case.json", "processed"], "no table was taken: no cache");
-    assert_eq!(json(&case.join("case.agentc00pr"))["timelines"][SLOT]["allymacb"], serde_json::json!({"timeline": "SRV01.allymacb.csv", "filters": [{"name": "exe", "filter": ".exe"}]}));
-    // with nothing to take, nothing is made
-    let (case2, csv2) = case_with_copy("adopt_bad_case2", &old);
-    let (exit, report) = adopt(&csv2, &given[..given.len() - 1]);
-    assert_eq!(exit, 0);
-    assert_eq!((report["changed"].clone(), report["error"].clone(), report["rev"].clone()), (serde_json::json!(false), serde_json::Value::Null, serde_json::Value::Null));
-    assert_eq!(names(&case2), ["case.json", "processed"]);
-    for dir in [old, case, case2, bad] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_never_writes_over_what_is_kept() {
-    let (old, _) = origin("adopt_kept_origin");
-    // inside a case: a filter saved in the case, and a table kept of another content
-    let (case, csv) = case_with_copy("adopt_kept_case", &old);
-    done(&["-q", "--state", s(&csv), "--save-filter", "of the case", "--ui-filter", "base"]);
-    let cache = case.join("cache").join("allymacb").join("processed").join("SRV01").join("allymacb").join("SRV01.allymacb.csv.json");
-    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
-    std::fs::write(&cache, r#"{"cache_format": 1, "tool": "allymacb", "hunt": {"format": 1, "of": {"rows": 3, "mark": "00"}, "count": 0, "packing": "csv.deflate.base64", "table": "AAAA"}}"#).unwrap();
-    let kept = snapshot(&case);
-    let (exit, report) = adopt(&csv, &[&old.join("SRV01.hunt.csv"), &old.join("SRV01.allymacb")]);
-    assert_eq!(exit, 0);
-    assert_eq!(report["files"][0]["outcome"], "kept_existing");
-    assert!(report["files"][0]["detail"].as_str().unwrap().contains("not the same as the file's"), "{}", report["files"][0]["detail"]);
-    // the keys the timeline has not are taken; the ones it has stay
-    assert_eq!(report["files"][1]["outcome"], "taken");
-    assert_eq!(strings(&report["files"][1]["keys_taken"]), ["theirs", "window"]);
-    assert_eq!(strings(&report["files"][1]["keys_kept"]), ["filters", "hunt"]);
-    assert_eq!(std::fs::read(&cache).unwrap(), kept.iter().find(|(p, _)| *p == cache).unwrap().1, "the table kept is as it was");
-    assert_eq!(json(&case.join("case.agentc00pr"))["timelines"][SLOT]["allymacb"]["filters"], serde_json::json!([{"name": "of the case", "filter": "path:base"}]));
-    for dir in [old, case] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_ends_with_2_when_what_is_kept_cannot_be_written() {
-    let (old, _) = origin("adopt_fail_origin");
-    let before = snapshot(&old);
-    // the file of the case does not read: it is never written over
-    let (case, csv) = case_with_copy("adopt_fail_case", &old);
-    std::fs::write(case.join("case.agentc00pr"), "not json at all").unwrap();
-    let (exit, report) = adopt(&csv, &[&old.join("SRV01.allymacb"), &old.join("SRV01.masstin")]);
-    assert_eq!(exit, 2, "{report}");
-    assert_eq!(outcomes(&report), [("not_written", "ERR_STATE_CORRUPT_17001"), ("not_mine", "ERR_STATE_ADOPT_NOT_MINE_17017")].map(|(a, b)| (a.to_string(), b.to_string())));
-    assert!(report["error"].as_str().unwrap().starts_with("[ERR_STATE_CORRUPT_17001]"), "{report}");
-    assert_eq!((report["changed"].clone(), report["rev"].clone()), (serde_json::json!(false), serde_json::Value::Null));
-    assert_eq!(std::fs::read_to_string(case.join("case.agentc00pr")).unwrap(), "not json at all");
-    // without --state-json the same exit code, and the code on standard error
-    let said = refused(&["--state", s(&csv), "--state-adopt", s(&old.join("SRV01.allymacb"))], 2, "ERR_STATE_CORRUPT_17001");
-    assert!(said.contains("not_written") && said.contains("Not written: "), "{said}");
-
-    // the name this timeline would use is the file of another timeline
-    let taken = folder("adopt_fail_other");
-    let (a, b) = (taken.join("WS01.csv"), taken.join("WS01.tsv"));
-    std::fs::copy(old.join("SRV01.csv"), &a).unwrap();
-    std::fs::copy(old.join("SRV01.csv"), &b).unwrap();
-    done(&["-q", "--state", s(&a), "--save-filter", "of the csv", "--ui-filter", "temp"]);
-    let bytes = std::fs::read(taken.join("WS01.allymacb")).unwrap();
-    let (exit, report) = adopt(&b, &[&old.join("SRV01.allymacb")]);
-    assert_eq!((exit, outcomes(&report)), (2, vec![("not_written".to_string(), "ERR_STATE_OTHER_17007".to_string())]));
-    assert_eq!(std::fs::read(taken.join("WS01.allymacb")).unwrap(), bytes);
-
-    // a folder that cannot be written
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let locked = folder("adopt_fail_readonly");
-        let csv = locked.join("WS01.csv");
-        std::fs::copy(old.join("SRV01.csv"), &csv).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let (exit, report) = adopt(&csv, &[&old.join("SRV01.allymacb"), &old.join("SRV01.hunt.csv")]);
-        let left = names(&locked);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // (root writes anywhere: nothing to check then)
-        if exit != 0 {
-            assert_eq!(exit, 2);
-            assert_eq!(outcomes(&report), [("not_written", "ERR_STATE_WRITE_17002"), ("not_written", "ERR_STATE_WRITE_17002")].map(|(a, b)| (a.to_string(), b.to_string())));
-            assert!(report["error"].as_str().unwrap().contains("ERR_STATE_WRITE_17002"));
-            assert_eq!(left, ["WS01.csv"], "no temporary file is left");
-        }
-        let _ = std::fs::remove_dir_all(locked);
-    }
-    assert_eq!(snapshot(&old), before);
-    for dir in [old, case, taken] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_takes_a_part_this_allymacb_does_not_read_as_found_and_every_later_writing_keeps_it() {
-    let (old, _) = origin("adopt_unread_origin");
+fn a_part_this_allymacb_does_not_read_is_said_left_as_found_and_every_later_writing_keeps_it() {
+    let (old, _) = origin("unread_origin");
     // as a later allymacb could leave it: a span and a saved filter of a kind this one does not know
-    let newer = old.join("WS09.allymacb");
-    std::fs::write(&newer, r#"{"timeline": "WS09.csv", "window": {"filter": "srv", "span": "decade", "widths": {"size": "wide", "file_name": 400}}, "filters": [{"name": "new kind", "filter": {"all": ["x"]}}, {"name": "exe", "filter": ".exe"}]}"#).unwrap();
+    let newer = serde_json::json!({"timeline": "SRV01.csv", "window": {"filter": "srv", "span": "decade", "widths": {"size": "wide", "file_name": 400}}, "filters": [{"name": "new kind", "filter": {"all": ["x"]}}, {"name": "exe", "filter": ".exe"}]});
     for inside in [true, false] {
-        let (d, csv) = if inside {
-            case_with_copy("adopt_unread_case", &old)
+        let (d, csv, home) = if inside {
+            let (case, csv) = case_with_copy("unread_case", &old);
+            let mut newer = newer.clone();
+            newer["timeline"] = serde_json::json!("SRV01.allymacb.csv");
+            std::fs::write(case.join("case.agentc00pr"), serde_json::json!({"agentc00pr_file": 2, "timelines": {SLOT: {"allymacb": newer}}}).to_string()).unwrap();
+            (case.clone(), csv, case.join("case.agentc00pr"))
         } else {
-            let d = folder("adopt_unread_plain");
+            let d = folder("unread_plain");
             std::fs::copy(old.join("SRV01.csv"), d.join("SRV01.csv")).unwrap();
-            (d.clone(), d.join("SRV01.csv"))
+            std::fs::write(d.join("SRV01.allymacb"), newer.to_string()).unwrap();
+            (d.clone(), d.join("SRV01.csv"), d.join("SRV01.allymacb"))
         };
-        let (exit, report) = adopt(&csv, &[&newer]);
-        assert_eq!((exit, outcomes(&report)), (0, vec![("taken".to_string(), String::new())]));
-        assert_eq!(strings(&report["files"][0]["unread"]), ["window.span", "window.widths.size", "filters[0]"]);
-        assert!(report["files"][0]["detail"].as_str().unwrap().contains("ERR_STATE_UNREAD_17014"), "{report}");
-        let home = PathBuf::from(report["kept_in"].as_str().unwrap());
         let mine = |v: &serde_json::Value| if inside { v["timelines"][SLOT]["allymacb"].clone() } else { v.clone() };
-        let taken = mine(&json(&home));
-        assert_eq!(taken["window"], serde_json::json!({"filter": "srv", "span": "decade", "widths": {"size": "wide", "file_name": 400}}), "as found");
+        let found = mine(&json(&home));
         // --state says which parts, with the code, and still ends with 0: the rest is in use
+        let bytes = std::fs::read(&home).unwrap();
         let o = done(&["--state", s(&csv)]);
         let said = out(&o);
         assert!(said.contains("[ERR_STATE_UNREAD_17014] 3 parts") && said.contains("`window.span`, `window.widths.size`, `filters[0]`") && said.contains("written back as found"), "{said}");
         assert_eq!(out(&done(&["--state", s(&csv), "--list-filters"])), "exe\t.exe\t\t\n", "the filter that reads is listed");
         let rows = out(&done(&["-q", "--ui-timeline", s(&csv), "--use-filter", "exe", "--filter-out", "-"]));
         assert_eq!(rows.lines().count(), 1, "and used (no row of this timeline is an .exe)");
+        assert_eq!(std::fs::read(&home).unwrap(), bytes, "reading writes nothing");
         // later writings of this allymacb leave the parts it does not read exactly as found
         done(&["-q", "--state", s(&csv), "--save-filter", "touched", "--ui-filter", "touched"]);
         done(&["-q", "--state", s(&csv), "--rename-filter", "exe=executables"]);
@@ -936,7 +761,8 @@ fn adopt_takes_a_part_this_allymacb_does_not_read_as_found_and_every_later_writi
         assert!(said.contains("not written over"), "{said}");
         refused(&["--state", s(&csv), "--rename-filter", "new kind=mine"], 2, "ERR_STATE_UNREAD_17014");
         let after = mine(&json(&home));
-        assert_eq!(after["window"], taken["window"]);
+        assert_eq!(after["window"], found["window"]);
+        assert_eq!(after["window"], serde_json::json!({"filter": "srv", "span": "decade", "widths": {"size": "wide", "file_name": 400}}), "as found");
         assert_eq!(after["filters"], serde_json::json!([{"name": "new kind", "filter": {"all": ["x"]}}, {"name": "executables", "filter": ".exe"}]));
         // a picture of the window opens on it and writes nothing
         let bytes = std::fs::read(&home).unwrap();
@@ -949,7 +775,7 @@ fn adopt_takes_a_part_this_allymacb_does_not_read_as_found_and_every_later_writi
         let _ = std::fs::remove_dir_all(d);
     }
     // what is kept under `filters` is not a list at all: nothing is saved into it, not a byte changes
-    let d = folder("adopt_unread_whole");
+    let d = folder("unread_whole");
     let csv = timeline(&d, "WS01.csv", 10);
     std::fs::write(d.join("WS01.allymacb"), r#"{"timeline": "WS01.csv", "filters": {"by_name": {}}, "window": "compact"}"#).unwrap();
     let bytes = std::fs::read(d.join("WS01.allymacb")).unwrap();
@@ -962,119 +788,77 @@ fn adopt_takes_a_part_this_allymacb_does_not_read_as_found_and_every_later_writi
     }
 }
 
+/// The options that took in the files of earlier builds are not options any more.
 #[test]
-fn adopt_only_reads_a_file_given_that_is_the_timelines_own_file_of_before() {
-    let (old, _) = origin("adopt_own_origin");
-    // inside a case, the own file of before is next to the timeline and is the one given:
-    // a window would move it into the file of the case and remove it; --state-adopt copies
-    let (case, csv) = case_with_copy("adopt_own_case", &old);
-    let tool = csv.parent().unwrap().to_path_buf();
-    let beside = tool.join("SRV01.allymacb");
-    std::fs::write(&beside, r#"{"timeline": "SRV01.allymacb.csv", "filters": [{"name": "exe", "filter": ".exe"}]}"#).unwrap();
-    let bytes = std::fs::read(&beside).unwrap();
-    let (exit, report) = adopt(&csv, &[&beside]);
-    assert_eq!((exit, outcomes(&report)), (0, vec![("taken".to_string(), String::new())]));
-    assert_eq!(std::fs::read(&beside).unwrap(), bytes, "still there, as it was");
-    assert_eq!(names(&tool), ["SRV01.allymacb", "SRV01.allymacb.csv"]);
-    assert_eq!(json(&case.join("case.agentc00pr"))["timelines"][SLOT]["allymacb"]["filters"][0]["name"], "exe");
-    // outside a case, the file under the doubled name given for its own timeline
-    let d = folder("adopt_own_plain");
-    let csv = d.join("WS01.allymacb.csv");
-    std::fs::copy(old.join("SRV01.csv"), &csv).unwrap();
-    let doubled = d.join("WS01.allymacb.allymacb");
-    std::fs::write(&doubled, r#"{"timeline": "WS01.allymacb.csv", "filters": [{"name": "exe", "filter": ".exe"}]}"#).unwrap();
-    let (exit, report) = adopt(&csv, &[&doubled]);
-    assert_eq!(exit, 0, "{report}");
-    assert_eq!(std::fs::read_to_string(&doubled).unwrap(), r#"{"timeline": "WS01.allymacb.csv", "filters": [{"name": "exe", "filter": ".exe"}]}"#);
-    assert!(out(&done(&["--state", s(&csv), "--list-filters"])).starts_with("exe\t"));
-    for dir in [old, case, d] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[test]
-fn adopt_is_asked_for_one_timeline_that_is_there_with_files_to_take() {
-    let d = folder("adopt_options");
+fn the_options_that_took_files_of_earlier_builds_in_are_refused() {
+    let d = folder("no_adopt");
     let t = timeline(&d, "WS01.csv", 10);
-    let said = refused(&["--state", s(&d.join("none.csv")), "--state-adopt", s(&d.join("x.allymacb"))], 1, "ERR_STATE_OPTIONS_17010");
-    assert!(said.contains("is not a file"), "{said}");
-    refused(&["--state", s(&t), "--state-json"], 1, "ERR_STATE_OPTIONS_17010");
-    refused(&["--state", s(&t), "--state-part", "all", "--state-json"], 1, "ERR_STATE_OPTIONS_17010");
-    refused(&["--state-adopt", s(&d.join("x.allymacb"))], 1, "ERR_STATE_OPTIONS_17010");
-    refused(&["--state", s(&t), "--state-adopt", s(&d.join("x.allymacb")), "--list-filters"], 1, "ERR_STATE_OPTIONS_17010");
-    refused(&["--state", s(&t), "--state-adopt", s(&d.join("x.allymacb")), "--ui-timeline", s(&t)], 1, "ERR_STATE_OPTIONS_17010");
-    // no file after the option is a mistake of the command line itself
-    assert!(!ally(&["--state", s(&t), "--state-adopt"]).status.success());
-    // the option given twice is the same as its files given after one
-    let (a, b) = (d.join("a.allymacb"), d.join("b.allymacb"));
-    std::fs::write(&a, r#"{"filters": [{"name": "exe", "filter": ".exe"}]}"#).unwrap();
-    std::fs::write(&b, r#"{"window": {"view": "hunt"}}"#).unwrap();
-    let o = done(&["--state", s(&t), "--state-adopt", s(&a), "--state-adopt", s(&b), "--state-json"]);
-    let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
-    assert_eq!(outcomes(&v), [("taken", ""), ("taken", "")].map(|(a, b)| (a.to_string(), b.to_string())));
-    assert_eq!(json(&d.join("WS01.allymacb")), serde_json::json!({"timeline": "WS01.csv", "filters": [{"name": "exe", "filter": ".exe"}], "window": {"view": "hunt"}}));
-    assert_eq!(names(&d), ["WS01.allymacb", "WS01.csv", "a.allymacb", "b.allymacb"]);
+    let given = d.join("x.allymacb");
+    std::fs::write(&given, r#"{"timeline": "x.csv", "filters": [{"name": "theirs", "filter": "temp"}]}"#).unwrap();
+    for args in [vec!["--state", s(&t), "--state-adopt", s(&given)], vec!["--state", s(&t), "--state-adopt", s(&given), "--state-json"], vec!["--state", s(&t), "--state-json"], vec!["--state-adopt", s(&given)], vec!["--state", s(&t), "--state-part", "all", "--state-json"]] {
+        let o = ally(&args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", err(&o));
+        assert!(err(&o).contains("unexpected argument '--state-") && out(&o).is_empty(), "{args:?}: {}", err(&o));
+    }
+    assert_eq!(names(&d), ["WS01.csv", "x.allymacb"], "nothing was taken");
+    let help = out(&done(&["--help"]));
+    for word in ["--state-adopt", "--state-json", "adopt", "hunt.csv"] {
+        assert!(!help.contains(word), "--help still says {word}");
+    }
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// Several adopters of the same files and other writers of the same file of a case, all at
-/// once: no addition of the writers is lost, and each key is taken by exactly one adopter.
+/// Several processes saving filters of a timeline of a case and other writers of the same
+/// file, all at once: no addition of the writers is lost and every filter is there.
 #[test]
-fn adopt_at_the_same_time_as_other_writers_loses_nothing_and_takes_each_key_once() {
-    const ADOPTERS: usize = 5;
+fn filters_saved_at_the_same_time_as_other_writers_are_all_there_and_no_writing_is_lost() {
+    const SAVERS: usize = 5;
     const WRITERS: u64 = 4;
     const TIMES: u64 = 150;
     let _one_at_a_time = MANY_PROCESSES.lock().unwrap_or_else(|e| e.into_inner());
-    let (old, table) = origin("adopt_race_origin");
-    let (case, csv) = case_with_copy("adopt_race_case", &old);
+    let evidence = folder("race_evidence");
+    let body = bodyfile(&evidence);
+    let case = folder("race_case");
+    std::fs::write(case.join("case.json"), r#"{"name": "example"}"#).unwrap();
+    let tool = case.join("processed").join("SRV01").join("allymacb");
+    std::fs::create_dir_all(&tool).unwrap();
+    let csv = tool.join("SRV01.allymacb.csv");
+    // a run with the hunt: its table is in the cache of the case
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    let table = out(&done(&["--state", s(&csv), "--state-part", "hunt-table"]));
     std::fs::write(case.join("case.agentc00pr"), r#"{"agentc00pr_file": 2, "unknown": {"deep": [1, {"x": 2}]}, "timelines": {"other.csv": {"faramir": {"k": [1]}}}}"#).unwrap();
-    let before = snapshot(&old);
     let exe = env!("CARGO_BIN_EXE_allymacb");
     let writers: Vec<std::process::Child> = (0..WRITERS)
         .map(|i| {
-            // two as allymacb on the timeline being adopted for, two as another tool
+            // two as allymacb on the timeline the filters are saved for, two as another tool
             let tool = if i % 2 == 0 { "allymacb" } else { "masstin" };
             Command::new(exe).args(["--state", s(&csv), "--state-add", &format!("{}:n:{}", tool, TIMES)]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()
         })
         .collect();
-    let adopters: Vec<std::process::Child> = (0..ADOPTERS).map(|_| Command::new(exe).args(["--state", s(&csv), "--state-adopt", s(&old.join("SRV01.allymacb")), s(&old.join("SRV01.hunt.csv")), "--state-json"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
-    let mut took_keys = 0;
-    let mut took_table = 0;
-    for child in adopters {
+    let savers: Vec<std::process::Child> = (0..SAVERS).map(|i| Command::new(exe).args(["--state", s(&csv), "--save-filter", &format!("filter {i}"), "--ui-filter", &format!("base{i}")]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+    for child in savers {
         let o = child.wait_with_output().unwrap();
         assert_eq!(o.status.code(), Some(0), "{}{}", out(&o), err(&o));
-        let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
-        assert!(v["error"].is_null());
-        let state = &v["files"][0];
-        let (taken, kept) = (strings(&state["keys_taken"]), strings(&state["keys_kept"]));
-        // the keys of the object go in one writing: all of them to one adopter
-        let object_keys: Vec<&String> = taken.iter().filter(|k| *k != "hunt").collect();
-        assert!(object_keys.is_empty() || object_keys.len() == 3, "all or none: {v}");
-        took_keys += usize::from(object_keys.len() == 3);
-        assert_eq!(taken.len() + kept.len(), 4, "{v}");
-        took_table += usize::from(taken.iter().any(|k| k == "hunt") || strings(&v["files"][1]["keys_taken"]).iter().any(|k| k == "hunt"));
     }
     for child in writers {
         let o = child.wait_with_output().unwrap();
         assert!(o.status.success(), "{}", err(&o));
     }
-    assert_eq!(took_keys, 1, "`filters`, `theirs` and `window` were taken by exactly one adopter");
-    assert!(took_table >= 1, "the table was taken");
     let whole = json(&case.join("case.agentc00pr"));
     let slot = &whole["timelines"][SLOT];
     assert_eq!(slot["allymacb"]["n"], 2 * TIMES, "no addition of allymacb's writers was lost: {whole}");
     assert_eq!(slot["masstin"]["n"], 2 * TIMES, "nor of the other tool's");
-    assert_eq!(slot["allymacb"]["filters"], serde_json::json!([{"name": "touched", "filter": "path:touched"}]));
-    assert_eq!(slot["allymacb"]["theirs"], serde_json::json!([1, 2, 3]));
-    assert_eq!(slot["allymacb"]["window"]["view"], "hunt");
-    assert_eq!(whole["rev"], WRITERS * TIMES + 1, "every addition a writing, and the three keys in one");
+    let mut saved: Vec<String> = slot["allymacb"]["filters"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    saved.sort();
+    assert_eq!(saved, (0..SAVERS).map(|i| format!("filter {i}")).collect::<Vec<_>>(), "every filter saved is there: {whole}");
+    assert!(slot["allymacb"].get("hunt").is_none());
+    assert_eq!(whole["rev"], WRITERS * TIMES + SAVERS as u64, "every addition a writing, and every filter one");
     assert_eq!(whole["unknown"], serde_json::json!({"deep": [1, {"x": 2}]}));
     assert_eq!(whole["timelines"]["other.csv"], serde_json::json!({"faramir": {"k": [1]}}));
     assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table, "the table reads back whole");
     assert_eq!(names(&case), ["cache", "case.agentc00pr", "case.json", "processed"], "no lock file and no temporary file is left");
-    assert_eq!(names(csv.parent().unwrap()), ["SRV01.allymacb.csv"]);
-    assert_eq!(snapshot(&old), before);
-    for dir in [old, case] {
+    assert_eq!(names(&tool), ["SRV01.allymacb.csv"]);
+    for dir in [evidence, case] {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -1124,7 +908,7 @@ fn the_help_explains_every_option_of_what_is_remembered() {
     let help = out(&done(&["--help"]));
     assert!(help.contains("What is remembered of a timeline (no window):"), "{help}");
     assert!(!help.contains("--state-add"), "the option of the tests is not shown");
-    for option in ["--state <CSV>", "--state-part <NAME>", "--state-out <FILE>", "--state-adopt <FILE>...", "--state-json", "--list-filters", "--save-filter <NAME>", "--rename-filter <OLD=NEW>", "--delete-filter <NAME>", "--use-filter <NAME>", "--ui-motion", "--ui-fresh"] {
+    for option in ["--state <CSV>", "--state-part <NAME>", "--state-out <FILE>", "--list-filters", "--save-filter <NAME>", "--rename-filter <OLD=NEW>", "--delete-filter <NAME>", "--use-filter <NAME>", "--ui-motion", "--ui-fresh"] {
         let at = help.find(&format!("      {option}")).unwrap_or_else(|| panic!("--help does not have {option}"));
         // its text: the lines up to the next option
         let text = help[at..].lines().next().unwrap().trim_start().strip_prefix(option).unwrap();
@@ -1132,11 +916,7 @@ fn the_help_explains_every_option_of_what_is_remembered() {
     }
     // the short help names them too
     let short = out(&done(&["-h"]));
-    // every outcome and every code of --state-adopt is in its help, and the fields of the JSON
-    for word in ["taken", "kept_existing", "empty", "unreadable", "not_mine", "document", "stale", "not_written", "ERR_STATE_ADOPT_17003", "ERR_STATE_ADOPT_KEPT_17015", "ERR_STATE_ADOPT_EMPTY_17016", "ERR_STATE_ADOPT_NOT_MINE_17017", "ERR_STATE_ADOPT_DOCUMENT_17018", "ERR_STATE_STALE_17006", "ERR_STATE_UNREAD_17014", "allymacb_adopt", "kept_in", "keys_taken", "keys_kept", "hunt_table", "agentc00pr_state", "resident_report", "Exit code 0"] {
-        assert!(help.contains(word), "--help does not say {word}");
-    }
-    for option in ["--state", "--state-adopt", "--state-json", "--save-filter", "--use-filter", "--ui-fresh", "--ui-motion"] {
+    for option in ["--state", "--state-part", "--state-out", "--save-filter", "--use-filter", "--ui-fresh", "--ui-motion"] {
         assert!(short.contains(option), "-h does not name {option}");
     }
 }

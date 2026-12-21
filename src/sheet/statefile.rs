@@ -31,13 +31,14 @@
 //!
 //! Two timelines of one folder can ask for the same name: `WS01.csv` and
 //! `WS01.<tool>.csv` both give `WS01.<tool>`. The object says which timeline it is of, and
-//! `WS01.csv` has the name: `WS01.<tool>.csv` then keeps its part in `WS01.<tool>.<tool>`.
+//! `WS01.csv` has the name: `WS01.<tool>.csv` then keeps its part in `WS01.<tool>.<tool>`,
+//! for as long as `WS01.<tool>` is the file of `WS01.csv` (see [`home_of`] and
+//! [`home_to_write`]).
 //!
-//! Files of before are taken in, checked and removed (see [`settle`]): a `BASE.<tool>`, a
-//! doubled name or a per-timeline `NAME.agentc00pr` (a layout tried before, one file of
-//! agentc00pr's for each timeline with the tool's part under its name). Files of before
-//! that are somewhere else, or of a timeline of another name, are taken in as a copy when
-//! they are named (`sheet::adopt`, on [`take`]).
+//! That is the whole of it: no other file is looked at. What a build of before kept
+//! elsewhere (a `.<tool>` next to a timeline of a case, a doubled name while `BASE.<tool>`
+//! is free, a `NAME.agentc00pr` for each timeline, a side file of a table) is not read, not
+//! moved, not removed and not said.
 //!
 //! The object is read part by part (`sheet::remember`): a part that is not of the kind this
 //! version reads is said once ([`Kind::Unread`]), is not used, and is written back as found.
@@ -62,7 +63,6 @@ pub fn code(kind: Kind) -> &'static str {
     match kind {
         Kind::Corrupt => C::StateCorrupt,
         Kind::Write => C::StateWrite,
-        Kind::Adopt => C::StateAdopt,
         Kind::Busy => C::StateBusy,
         Kind::Part => C::StatePart,
         Kind::Other => C::StateOther,
@@ -78,8 +78,7 @@ impl From<Error> for crate::error::AllyError {
         let code = match e.kind {
             Kind::Corrupt => C::StateCorrupt,
             Kind::Write => C::StateWrite,
-            Kind::Adopt => C::StateAdopt,
-            Kind::Busy => C::StateBusy,
+                Kind::Busy => C::StateBusy,
             Kind::Part => C::StatePart,
             Kind::Other => C::StateOther,
             Kind::NoLock => C::StateNoLock,
@@ -130,8 +129,6 @@ pub enum Kind {
     Corrupt,
     /// The file could not be written (a folder without write permission, a full disk).
     Write,
-    /// An older file could not be taken into the one file: it is left where it is.
-    Adopt,
     /// Another program held the file for longer than the wait.
     Busy,
     /// A part asked for is not kept.
@@ -231,18 +228,12 @@ pub fn own_path(timeline: &Path) -> PathBuf {
     timeline.with_file_name(format!("{}.{}", base_of(&name), TOOL))
 }
 
-/// The name with the extension twice: `WS01.<tool>.csv` -> `WS01.<tool>.<tool>`. It is the
-/// name that file had before, still read, and the one such a timeline keeps when
-/// `WS01.<tool>` is the file of `WS01.csv`. None for a timeline whose name gives no such one.
+/// The name with the extension twice: `WS01.<tool>.csv` -> `WS01.<tool>.<tool>`. The one
+/// such a timeline keeps while `WS01.<tool>` is the file of `WS01.csv`, and at no other
+/// time. None for a timeline whose name gives no such one.
 pub fn doubled_path(timeline: &Path) -> Option<PathBuf> {
     let name = name_of(timeline);
     (base_of(&name).len() != name.len()).then(|| timeline.with_file_name(format!("{}.{}", name, TOOL)))
-}
-
-/// The file of agentc00pr's a layout tried before kept next to each timeline:
-/// `WS01.csv` -> `WS01.agentc00pr`. Read only to take the tool's part out of it.
-pub fn old_agent_path(timeline: &Path) -> PathBuf {
-    timeline.with_file_name(format!("{}.{}", name_of(timeline), AGENT_EXT))
 }
 
 /// Whether a path is a file of agentc00pr's (by its extension).
@@ -282,20 +273,15 @@ pub fn is_of(object: &Map<String, Value>, timeline: &Path) -> bool {
     timeline_named(object).is_none_or(|n| n == file_name_lower(timeline))
 }
 
-/// The tool's object in a file named by its path: the whole of a `.<tool>`, the tool's key
-/// of a per-timeline `.agentc00pr` of before. None when the file (or the key) is not there;
-/// [`Kind::Corrupt`] when it is there and does not read.
+/// The tool's object in a file of its own named by its path: the whole of a `.<tool>`.
+/// None when the file is not there; [`Kind::Corrupt`] when it is there and does not read.
+/// A file of agentc00pr's is not one of the tool's own: it is not opened, and None.
 pub fn read_object(path: &Path) -> Result<Option<Map<String, Value>>> {
+    if is_agent_file(path) {
+        return Ok(None);
+    }
     let Some(text) = text_of(path)? else { return Ok(None) };
-    let mut whole = parse(&text).ok_or_else(|| not_an_object(path))?;
-    if !is_agent_file(path) {
-        return Ok(Some(whole));
-    }
-    match whole.remove(TOOL) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(m)) => Ok(Some(m)),
-        Some(_) => Err(not_an_object(path)),
-    }
+    parse(&text).map(Some).ok_or_else(|| not_an_object(path))
 }
 
 /// The tool's object at a place, as the file has it: the whole of its own file, or
@@ -326,7 +312,7 @@ pub fn read_at(home: &Home) -> Result<Option<Map<String, Value>>> {
 pub fn update_at(home: &Home, change: &dyn Fn(&mut Map<String, Value>)) -> Result<()> {
     let path = home.file.as_path();
     if is_agent_file(path) && home.slot.is_none() {
-        return Err(fail(Kind::Write, format!("{} is a file of agentc00pr's next to a timeline, a place {} no longer writes: what it keeps goes to its own file, or to the {} of the case", path.display(), TOOL, CASE_FILE)));
+        return Err(fail(Kind::Write, format!("{} is a file of agentc00pr's, which {} never writes whole: what it keeps goes to its own file, or under its key of the {} of a case", path.display(), TOOL, CASE_FILE)));
     }
     // the folder of the file, when it is not there yet (a timeline about to be written)
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
@@ -487,65 +473,6 @@ fn cache_tables(timeline: &Path, tables: &Map<String, Value>) -> Result<()> {
     casefile::write_whole(&path, TOOL, &text).map_err(|e| fail(Kind::Write, format!("{} cannot be written: {}. The tables are not kept: they are worked out again when they are asked for", path.display(), e)))
 }
 
-/// Tables found in the tool's object of the file of a case (a `BASE.<tool>` of before
-/// taken in whole) go to the cache of the case, and out of the file.
-fn tables_out_of_the_case_file(timeline: &Path, home: &Home) -> Result<()> {
-    let Some(object) = read_at(home)? else { return Ok(()) };
-    if !TABLE_KEYS.iter().any(|k| object.contains_key(*k)) {
-        return Ok(());
-    }
-    let mut tables = cached_tables(timeline);
-    for k in TABLE_KEYS {
-        if let Some(v) = object.get(*k).filter(|v| !v.is_null()) {
-            tables.entry(k.to_string()).or_insert_with(|| v.clone());
-        }
-    }
-    cache_tables(timeline, &tables)?;
-    update_at(home, &|m| {
-        for k in TABLE_KEYS {
-            m.remove(*k);
-        }
-    })
-}
-
-/// Copies the tool's object from a file of before to its place, reads it back, and only
-/// when it reads the same removes it from where it was: the file itself, or the tool's key
-/// of a per-timeline file of agentc00pr's (the file too, when nothing else is left in it).
-/// A failure leaves both as they were.
-fn adopt(from: &Path, to: &Home) -> Result<()> {
-    let Some(old) = read_object(from)? else { return Ok(()) };
-    update_at(to, &|m| *m = old.clone())?;
-    if read_at(to)?.as_ref() != Some(&old) {
-        return Err(fail(Kind::Adopt, format!("{} was copied into {} and did not read back the same: both are left as they are", from.display(), to)));
-    }
-    let gone = if is_agent_file(from) { without_key(from) } else { std::fs::remove_file(from).map_err(|e| e.to_string()) };
-    gone.map_err(|e| fail(Kind::Adopt, format!("{} is now in {} and could not be removed: {}", from.display(), to, e)))
-}
-
-/// Takes the tool's key out of a per-timeline file of agentc00pr's; the file goes too when
-/// only its format number is left (the other tools take their own keys out themselves).
-fn without_key(path: &Path) -> std::result::Result<(), String> {
-    let Some(text) = text_of(path).map_err(|e| e.text)? else { return Ok(()) };
-    let mut whole = parse(&text).ok_or_else(|| not_an_object(path).text)?;
-    whole.remove(TOOL);
-    if whole.keys().all(|k| k == "agentc00pr_file") {
-        return std::fs::remove_file(path).map_err(|e| e.to_string());
-    }
-    let text = serde_json::to_string_pretty(&Value::Object(whole)).map_err(|e| e.to_string())?;
-    casefile::write_whole(path, TOOL, &text).map_err(|e| e.to_string())
-}
-
-/// The file of before that holds this timeline's part now, when one does: the tool's own
-/// under the right name or the doubled one, or a per-timeline file of agentc00pr's.
-fn old_holding(timeline: &Path) -> Option<PathBuf> {
-    let old_agent = old_agent_path(timeline);
-    [Some(own_path(timeline)), doubled_path(timeline)]
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file() && read_object(p).ok().flatten().is_some_and(|m| is_of(&m, timeline)))
-        .or_else(|| read_object(&old_agent).ok().flatten().map(|_| old_agent))
-}
-
 /// Where what the tool keeps of a timeline goes, without writing anything: the file of its
 /// case when it is inside one, the tool's own next to it otherwise (whether either exists
 /// yet or not).
@@ -561,109 +488,73 @@ pub fn home_of(timeline: &Path) -> Home {
     }
 }
 
-/// Put what older versions left into its place, and say where the tool's part of this
-/// timeline is kept (see [`home_of`]):
+/// Moves the object of the timeline `X.<tool>.csv` out of `X.<tool>`, the name `X.csv`
+/// has, into its doubled name: written there, read back, and only when it reads the same
+/// removed from where it was. A failure leaves both as they were.
+fn give_way(from: &Path, to: &Path) -> Result<()> {
+    let Some(theirs) = read_object(from)? else { return Ok(()) };
+    let to = Home::own(to);
+    update_at(&to, &|m| *m = theirs.clone())?;
+    if read_at(&to)?.as_ref() != Some(&theirs) {
+        return Err(fail(Kind::Write, format!("{} was copied into {} and did not read back the same: both are left as they are", from.display(), to)));
+    }
+    std::fs::remove_file(from).map_err(|e| fail(Kind::Write, format!("{} is now in {} and could not be removed: {}", from.display(), to, e)))
+}
+
+/// Where the tool's part of this timeline is written (see [`home_of`]), with the one thing
+/// a writing does that a reading does not: `X.<tool>` holds the part of `X.<tool>.csv` and
+/// this timeline is `X.csv`, which has the name. That part moves to `X.<tool>.<tool>`
+/// (written, read back, then removed from where it was) and `X.<tool>` is this timeline's.
 ///
-/// - inside a case, when the file of the case has nothing of the tool's for this timeline
-///   yet: a `BASE.<tool>`, a doubled name or a per-timeline `NAME.agentc00pr` next to the
-///   timeline goes into `case.agentc00pr`, is read back to check it is the same, and only
-///   then is removed. Nothing is left next to the timeline.
-/// - outside a case, the own file still has the doubled name (`X.<tool>.<tool>`) while
-///   `X.<tool>` is free: it is written under the right one, checked, and the doubled one
-///   removed. The same for the tool's part of a per-timeline `NAME.agentc00pr` when there
-///   is no own file.
-/// - `X.<tool>` holds the part of `X.<tool>.csv` and this timeline is `X.csv`: that part
-///   moves to `X.<tool>.<tool>` the same way, and `X.<tool>` is this timeline's.
-///
-/// A failure ([`Kind::Adopt`], or the kind of what stopped it) leaves the files as they
-/// were. [`Kind::Other`] when the name is taken by a timeline that has no other name to go
-/// to.
-pub fn settle(timeline: &Path) -> Result<Home> {
+/// [`Kind::Other`] when the name is taken by a timeline that has no other name to go to;
+/// [`Kind::Corrupt`] when the file under the name does not read. Nothing else is looked at.
+pub fn home_to_write(timeline: &Path) -> Result<Home> {
     if let Some(home) = case_home(timeline) {
-        if read_at(&home)?.is_none() {
-            if let Some(from) = old_holding(timeline) {
-                adopt(&from, &home)?;
-            }
-        }
-        // the tables it brought (megabytes) are the cache's, not the case file's
-        tables_out_of_the_case_file(timeline, &home)?;
         return Ok(home);
     }
     let own = own_path(timeline);
-    let doubled = doubled_path(timeline);
-    let old_agent = old_agent_path(timeline);
-    let there = read_object(&own)?;
-    let from_agent = |to: &Path| -> Result<()> {
-        if !to.exists() && read_object(&old_agent)?.is_some() {
-            adopt(&old_agent, &Home::own(to))?;
-        }
-        Ok(())
-    };
-    match (doubled, there) {
-        (Some(d), Some(m)) if !is_of(&m, timeline) => {
-            from_agent(&d)?;
-            Ok(Home::own(&d))
-        }
-        (Some(d), None) => {
-            if d.is_file() {
-                adopt(&d, &Home::own(&own))?;
-            } else {
-                from_agent(&own)?;
-            }
-            Ok(Home::own(&own))
-        }
+    match (doubled_path(timeline), read_object(&own)?) {
+        // the right name is the file of another timeline: this one keeps the doubled name
+        (Some(d), Some(m)) if !is_of(&m, timeline) => Ok(Home::own(&d)),
         (None, Some(m)) if !is_of(&m, timeline) => {
             // the timeline that has another name to go to (`X.<tool>.csv`) goes to it
             let theirs = timeline.with_file_name(format!("{}.{}.csv", name_of(timeline), TOOL));
             let room = doubled_path(&theirs).filter(|p| !p.exists());
             match room {
                 Some(to) if timeline_named(&m).as_deref() == Some(file_name_lower(&theirs).as_str()) => {
-                    adopt(&own, &Home::own(&to))?;
+                    give_way(&own, &to)?;
                     Ok(Home::own(&own))
                 }
                 _ => Err(fail(Kind::Other, format!("{} is the file of another timeline ({}): what {} keeps of {} is not written there. Rename one of the two timelines", own.display(), timeline_named(&m).unwrap_or_default(), TOOL, timeline.display()))),
             }
         }
-        (_, None) => {
-            from_agent(&own)?;
-            Ok(Home::own(&own))
-        }
         _ => Ok(Home::own(&own)),
     }
 }
 
-/// The whole of what the tool keeps of a timeline, when it reads. Nothing is written: a
-/// file an older version left is read where it is. [`Kind::Corrupt`] when the file is there
-/// and does not read.
+/// The whole of what the tool keeps of a timeline, read from its place ([`home_of`]) and
+/// from no other file. Nothing is written. None when nothing is kept there, or when the
+/// file under the timeline's name is the one of another timeline. Inside a case what is
+/// remembered comes from the file of the case and the tables ([`TABLE_KEYS`]) from its
+/// cache alone: a table found in the file of the case is not one this layout keeps there,
+/// and is not used. [`Kind::Corrupt`] when the file is there and does not read.
 pub fn read_all(timeline: &Path) -> Result<Option<Map<String, Value>>> {
-    Ok(held(timeline)?.map(|(_, m)| m))
-}
-
-/// The same, with the place it was read from: its home, or a file of before.
-pub fn held(timeline: &Path) -> Result<Option<(Home, Map<String, Value>)>> {
-    if let Some(home) = case_home(timeline) {
-        // what is remembered, from the file of the case; the tables, from its cache
-        let tables = cached_tables(timeline);
-        match read_at(&home)? {
-            Some(mut m) => {
-                for (k, v) in tables {
-                    m.entry(k).or_insert(v);
-                }
-                return Ok(Some((home, m)));
-            }
-            None if !tables.is_empty() => return Ok(Some((home, tables))),
-            None => {}
-        }
+    let home = home_of(timeline);
+    if !home.in_case() {
+        return Ok(read_at(&home)?.filter(|m| is_of(m, timeline)));
     }
-    for p in [Some(own_path(timeline)), doubled_path(timeline)].into_iter().flatten() {
-        if let Some(m) = read_object(&p)? {
-            if is_of(&m, timeline) {
-                return Ok(Some((Home::own(&p), m)));
+    let tables = cached_tables(timeline);
+    match read_at(&home)? {
+        Some(mut m) => {
+            for k in TABLE_KEYS {
+                m.remove(*k);
             }
+            m.extend(tables);
+            Ok(Some(m))
         }
+        None if !tables.is_empty() => Ok(Some(tables)),
+        None => Ok(None),
     }
-    let old_agent = old_agent_path(timeline);
-    Ok(read_object(&old_agent)?.map(|m| (Home::own(&old_agent), m)))
 }
 
 /// One key of what the tool keeps of a timeline.
@@ -672,10 +563,10 @@ pub fn get(timeline: &Path, key: &str) -> Option<Value> {
 }
 
 /// Change what the tool keeps of a timeline, leaving the keys the change does not touch as
-/// they are. It goes where [`settle`] says; the own file is made when it is not there. The
+/// they are. It goes where [`home_to_write`] says; the own file is made when it is not there. The
 /// object names its timeline.
 pub fn change(timeline: &Path, with: &dyn Fn(&mut Map<String, Value>)) -> Result<Home> {
-    let home = settle(timeline)?;
+    let home = home_to_write(timeline)?;
     let name = timeline.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if !home.in_case() {
         update_at(&home, &|m| {
@@ -690,10 +581,12 @@ pub fn change(timeline: &Path, with: &dyn Fn(&mut Map<String, Value>)) -> Result
         return Ok(home);
     }
     // inside a case the change sees one object, and its tables go to the cache of the case
-    // while the rest goes to the file of the case
+    // while the rest goes to the file of the case (a table found in that file is not one
+    // this layout keeps there: it is set aside, and put back as it was found)
     let before = cached_tables(timeline);
     let after = std::cell::RefCell::new(before.clone());
     update_at(&home, &|m| {
+        let found: Vec<(String, Value)> = TABLE_KEYS.iter().filter_map(|k| m.remove(*k).map(|v| (k.to_string(), v))).collect();
         m.extend(before.clone());
         with(m);
         let mut tables = Map::new();
@@ -709,6 +602,7 @@ pub fn change(timeline: &Path, with: &dyn Fn(&mut Map<String, Value>)) -> Result
         if m.len() == 1 && m.contains_key("timeline") {
             m.clear();
         }
+        m.extend(found);
         *after.borrow_mut() = tables;
     })?;
     let after = after.into_inner();
@@ -768,112 +662,6 @@ pub fn keys_change(timeline: &Path, keys: Vec<(String, Value)>) -> impl Fn(&mut 
     })
 }
 
-// ---------------------------------------------------------------- keys taken from a file of before
-
-/// What [`take`] did with one key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Took {
-    /// Written: the timeline had nothing under the key.
-    Taken,
-    /// The timeline already had the key, which stays as it is; whether what it has is the
-    /// value given.
-    Kept(bool),
-    /// Not written: the writing failed, or did not read back the same.
-    Failed,
-}
-
-/// Writes keys into what the tool keeps of a timeline, each only when the timeline has
-/// nothing under it: a key that is kept is never written over. The keys of the object go
-/// in ONE writing under the lock of the file ([`update_at`]), where what is there is
-/// decided, so a program writing at the same moment loses nothing and no key is taken
-/// twice. Inside a case the keys of [`TABLE_KEYS`] go to the cache of the case. Every key
-/// written is read back. Nothing is written when every key is already there. What was done
-/// with each key comes back in the order given, with what went wrong when something did.
-pub fn take(timeline: &Path, home: &Home, pairs: &[(String, Value)]) -> (Vec<Took>, Option<Error>) {
-    let mut did = vec![Took::Failed; pairs.len()];
-    let mut error: Option<Error> = None;
-    let in_cache = |k: &str| home.in_case() && TABLE_KEYS.contains(&k);
-    // the tables of a timeline of a case: its cache file
-    if pairs.iter().any(|(k, _)| in_cache(k)) {
-        let before = cached_tables(timeline);
-        // (a file of before taken whole into the file of the case may have left one there)
-        let in_file = read_at(home).ok().flatten().unwrap_or_default();
-        let mut after = before.clone();
-        let mut mine = Vec::new();
-        for (i, (k, v)) in pairs.iter().enumerate().filter(|(_, (k, _))| in_cache(k)) {
-            match after.get(k).or_else(|| in_file.get(k)).filter(|had| !had.is_null()) {
-                Some(had) => did[i] = Took::Kept(had == v),
-                None => {
-                    after.insert(k.clone(), v.clone());
-                    mine.push(i);
-                }
-            }
-        }
-        if !mine.is_empty() {
-            match cache_tables(timeline, &after) {
-                Err(e) => error = Some(e),
-                Ok(()) => {
-                    let back = cached_tables(timeline);
-                    for i in mine {
-                        did[i] = match back.get(&pairs[i].0) {
-                            Some(b) if *b == pairs[i].1 => Took::Taken,
-                            // (another program wrote its own in the same instant: it stays)
-                            Some(_) => Took::Kept(false),
-                            None => {
-                                error = Some(fail(Kind::Adopt, format!("`{}` was written into {} and did not read back: nothing is taken for it", pairs[i].0, tables_place(timeline))));
-                                Took::Failed
-                            }
-                        };
-                    }
-                }
-            }
-        }
-    }
-    // the rest: one writing of the tool's object
-    let rest: Vec<usize> = (0..pairs.len()).filter(|i| !in_cache(&pairs[*i].0)).collect();
-    if rest.is_empty() {
-        return (did, error);
-    }
-    let name = timeline.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let seen: std::sync::Mutex<Vec<(usize, Took)>> = std::sync::Mutex::new(Vec::new());
-    let wrote = update_at(home, &|m| {
-        // (the routine may run this more than once: what counts is the last run)
-        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
-        seen.clear();
-        let mut any = false;
-        for &i in &rest {
-            let (k, v) = &pairs[i];
-            match m.get(k) {
-                Some(had) if !had.is_null() => seen.push((i, Took::Kept(had == v))),
-                _ => {
-                    m.insert(k.clone(), v.clone());
-                    any = true;
-                    seen.push((i, Took::Taken));
-                }
-            }
-        }
-        if any && !m.contains_key("timeline") {
-            m.insert("timeline".to_string(), Value::from(name.clone()));
-        }
-    });
-    if let Err(e) = wrote {
-        return (did, Some(e));
-    }
-    let seen = seen.into_inner().unwrap_or_else(|e| e.into_inner());
-    // read back: every key taken is there as it was given
-    let back = if seen.iter().any(|(_, t)| *t == Took::Taken) { read_at(home).ok().flatten() } else { None };
-    for (i, took) in seen {
-        did[i] = match took {
-            Took::Taken if back.as_ref().and_then(|b| b.get(&pairs[i].0)) != Some(&pairs[i].1) => {
-                error = Some(fail(Kind::Adopt, format!("`{}` was written into {} and did not read back the same", pairs[i].0, home)));
-                Took::Failed
-            }
-            other => other,
-        };
-    }
-    (did, error)
-}
-
 // ---------------------------------------------------------------- the command line
 
 /// What `--state` says of a timeline: where the tool's part is kept and what it holds, one
@@ -889,18 +677,12 @@ pub fn describe(timeline: &Path) -> Vec<String> {
     if let Some(cache) = cache_path(timeline) {
         out.push(format!("Tables: {} ({} can be worked out again, so inside a case it is kept in the cache of the case, not in {}; {})", cache.display(), TABLE_KEYS.join(", "), CASE_FILE, if cache.is_file() { "the file is there" } else { "none kept yet" }));
     }
-    let object = match held(timeline) {
+    let object = match read_all(timeline) {
         Err(e) => {
             out.push(e.to_string());
             return out;
         }
-        Ok(Some((from, m))) => {
-            if from != home {
-                out.push(format!("Read from: {} (a place of before: it moves to the one above, and is removed, the next time {} writes)", from.file.display(), TOOL));
-            }
-            Some(m)
-        }
-        Ok(None) => None,
+        Ok(object) => object,
     };
     match object {
         None => match read_at(&home) {
@@ -1002,15 +784,12 @@ mod tests {
     #[test]
     fn the_names_of_the_two_files() {
         let own = |t: &str| own_path(Path::new(t)).file_name().unwrap().to_string_lossy().to_string();
-        let agent = |t: &str| old_agent_path(Path::new(t)).file_name().unwrap().to_string_lossy().to_string();
         let doubled = |t: &str| doubled_path(Path::new(t)).map(|p| p.file_name().unwrap().to_string_lossy().to_string());
         assert_eq!(own("/c/WS01.csv"), ext("WS01", ""));
         assert_eq!(own(&format!("/c/{}", ext("WS01", ".csv"))), ext("WS01", ""), "never the extension twice");
         assert_eq!(own(&format!("/c/WS01.{}.csv", TOOL.to_uppercase())), ext("WS01", ""));
         assert_eq!(own(&format!("/c/.{}.csv", TOOL)), format!(".{}.{}", TOOL, TOOL), "a name that is only the extension keeps it");
         assert_eq!(own("/c/web.2026.csv"), ext("web.2026", ""));
-        assert_eq!(agent("/c/WS01.csv"), "WS01.agentc00pr");
-        assert_eq!(agent(&format!("/c/{}", ext("WS01", ".csv"))), ext("WS01", ".agentc00pr"));
         assert_eq!(doubled("/c/WS01.csv"), None);
         assert_eq!(doubled(&format!("/c/{}", ext("WS01", ".csv"))), Some(format!("{}.{}", ext("WS01", ""), TOOL)));
         assert!(is_agent_file(Path::new("x.AgentC00pr")) && !is_agent_file(Path::new("x.other")));
@@ -1212,94 +991,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Every file a build of before kept things in, next to a timeline, with something in
+    /// each: a per-timeline file of agentc00pr's, the side file of a table, and one that is
+    /// not even JSON.
+    fn files_of_before(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
+        let files = [
+            (format!("{name}.agentc00pr"), format!(r#"{{"agentc00pr_file": 1, "{}": {{"timeline": "{name}.csv", "window": {{"view": "folders"}}}}, "masstin": {{"views": [1]}}}}"#, TOOL)),
+            (format!("{name}.{}.csv", TABLE), "rank,significant\n1,yes\n".to_string()),
+            (format!("{name}.{}.json", TABLE), "not json".to_string()),
+        ];
+        files
+            .into_iter()
+            .map(|(n, text)| {
+                std::fs::write(dir.join(&n), &text).unwrap();
+                (dir.join(n), text)
+            })
+            .collect()
+    }
+
     #[test]
-    fn files_of_before_next_to_a_timeline_of_a_case_go_into_the_file_of_the_case() {
-        // the tool's own file
-        let (d, tool) = case("adopt");
-        let t = tool.join("WS01.csv");
-        std::fs::write(&t, "").unwrap();
-        let own = tool.join(ext("WS01", ""));
-        std::fs::write(&own, r#"{"timeline": "WS01.csv", "filters": [{"name": "temp"}], "later": {"deep": [1, {"x": 2}]}}"#).unwrap();
-        let before = on_disk(&own);
-        // read where it is until something is written
-        assert_eq!(Value::Object(read_all(&t).unwrap().unwrap()), before);
-        assert!(own.is_file());
-        assert!(describe(&t).iter().any(|l| l.contains("a place of before")), "{:?}", describe(&t));
-        assert!(settle(&t).unwrap().in_case());
-        assert_eq!(names(&tool), ["WS01.csv"], "taken, read back, removed");
-        assert_eq!(on_disk(&d.join(CASE_FILE))["timelines"][slot_of("WS01.csv")][TOOL], before, "every key, the unknown ones at every depth");
-        // an own file made later is not taken over what the case file holds
-        std::fs::write(&own, r#"{"timeline": "WS01.csv", "window": {"view": "hunt"}}"#).unwrap();
-        settle(&t).unwrap();
-        assert!(own.exists());
-        assert_eq!(Value::Object(read_all(&t).unwrap().unwrap()), before);
+    fn no_other_file_is_looked_at() {
+        // outside a case: the doubled name while BASE.<tool> is free, a per-timeline file of
+        // agentc00pr's, side files
+        let d = folder("only_one");
+        let t = d.join(ext("WS01", ".csv"));
+        std::fs::write(&t, "x\n").unwrap();
+        let mut others = files_of_before(&d, &ext("WS01", ""));
+        let doubled = d.join(format!("{}.{}", ext("WS01", ""), TOOL));
+        others.push((doubled.clone(), format!(r#"{{"timeline": "{}", "window": {{"view": "hunt"}}}}"#, ext("WS01", ".csv"))));
+        std::fs::write(&doubled, &others.last().unwrap().1).unwrap();
+        let listed = names(&d);
+        assert_eq!(home_of(&t), Home::own(&d.join(ext("WS01", ""))));
+        assert_eq!((read_all(&t).unwrap(), get(&t, "window")), (None, None));
+        let said = describe(&t);
+        assert!(said.len() == 2 && said[1].starts_with("Nothing is kept yet"), "{:?}", said);
+        assert_eq!(part(&t, "window").unwrap_err().kind, Kind::Part);
+        forget(&t, &["window"]).unwrap();
+        assert_eq!(names(&d), listed, "reading made nothing and removed nothing");
+        // a writing goes to BASE.<tool>, with nothing of theirs in it
+        assert_eq!(set(&t, "filters", json!([{"name": "a"}])).unwrap(), Home::own(&d.join(ext("WS01", ""))));
+        assert_eq!(on_disk(&d.join(ext("WS01", ""))), json!({"timeline": ext("WS01", ".csv"), "filters": [{"name": "a"}]}));
+        let said = describe(&t).join("\n");
+        assert!(!said.contains(&format!("{}.{}", ext("WS01", ""), TOOL)) && !said.contains(".agentc00pr") && !said.contains(&format!(".{}.", TABLE)) && !said.contains("before"), "{said}");
+        for (p, text) in &others {
+            assert_eq!(&std::fs::read_to_string(p).unwrap(), text, "{} is as it was", p.display());
+        }
+        assert_eq!(names(&d).len(), listed.len() + 1, "the one file, and no other made");
+        // the tool never writes a file of agentc00pr's whole, and does not open one as its own
+        let agent = d.join(ext("WS01", ".agentc00pr"));
+        assert_eq!(read_object(&agent).unwrap(), None);
+        let e = update_at(&Home::own(&agent), &|m| {
+            m.insert("window".to_string(), Value::Null);
+        })
+        .unwrap_err();
+        assert_eq!(e.kind, Kind::Write, "{e}");
+        // one that is not JSON at all stops nothing: it is not opened
+        let d2 = folder("only_one_words");
+        std::fs::write(d2.join("WS01.agentc00pr"), "not json at all").unwrap();
+        set(&d2.join("WS01.csv"), "x", json!(1)).unwrap();
+        assert_eq!(names(&d2), ["WS01.agentc00pr".to_string(), ext("WS01", "")]);
+        assert_eq!(std::fs::read_to_string(d2.join("WS01.agentc00pr")).unwrap(), "not json at all");
 
-        // the doubled name
-        let (d2, tool2) = case("adopt_doubled");
-        let t2 = tool2.join(ext("WS01", ".csv"));
-        std::fs::write(tool2.join(format!("{}.{}", ext("WS01", ""), TOOL)), format!(r#"{{"timeline": "{}", "window": {{"view": "hunt"}}}}"#, ext("WS01", ".csv"))).unwrap();
-        set(&t2, "x", json!(1)).unwrap();
-        assert_eq!(names(&tool2), Vec::<String>::new());
-        assert_eq!(on_disk(&d2.join(CASE_FILE))["timelines"][slot_of(&ext("WS01", ".csv"))][TOOL], json!({"timeline": ext("WS01", ".csv"), "window": {"view": "hunt"}, "x": 1}));
-
-        // a file of agentc00pr's for one timeline, of the layout tried before: the tool takes
-        // its own key out of it and leaves the other tools theirs
-        let (d3, tool3) = case("adopt_agent");
-        let t3 = tool3.join("WS01.csv");
-        let old = tool3.join("WS01.agentc00pr");
-        std::fs::write(&old, format!(r#"{{"agentc00pr_file": 1, "{}": {{"timeline": "WS01.csv", "window": {{"view": "folders"}}}}, "masstin": {{"views": [1]}}}}"#, TOOL)).unwrap();
-        assert_eq!(get(&t3, "window"), Some(json!({"view": "folders"})), "read where it is");
-        set(&t3, TABLE, json!({"count": 2})).unwrap();
-        assert_eq!(on_disk(&old), json!({"agentc00pr_file": 1, "masstin": {"views": [1]}}), "masstin's key waits for masstin");
-        assert_eq!(on_disk(&d3.join(CASE_FILE))["timelines"][slot_of("WS01.csv")][TOOL], json!({"timeline": "WS01.csv", "window": {"view": "folders"}}));
-        assert_eq!(get(&t3, TABLE), Some(json!({"count": 2})));
-        // an own file that holds a table: what is remembered goes to the file of the case,
-        // the table to its cache, and the own file is removed
-        std::fs::write(tool3.join(ext("DC01", "")), format!(r#"{{"timeline": "DC01.csv", "window": {{"view": "hunt"}}, "{}": {{"count": 9, "table": "AAAA"}}}}"#, TABLE)).unwrap();
-        let dc = tool3.join("DC01.csv");
-        assert_eq!(get(&dc, TABLE), Some(json!({"count": 9, "table": "AAAA"})), "read where it is");
-        settle(&dc).unwrap();
-        assert!(!tool3.join(ext("DC01", "")).exists());
-        assert_eq!(on_disk(&d3.join(CASE_FILE))["timelines"][slot_of("DC01.csv")][TOOL], json!({"timeline": "DC01.csv", "window": {"view": "hunt"}}));
-        assert_eq!(get(&dc, TABLE), Some(json!({"count": 9, "table": "AAAA"})));
-        assert!(cache_path(&dc).unwrap().is_file());
-        // with the tool's key alone in it, the file goes
-        std::fs::write(tool3.join("SRV01.agentc00pr"), format!(r#"{{"agentc00pr_file": 1, "{}": {{"window": {{"view": "hunt"}}}}}}"#, TOOL)).unwrap();
-        set(&tool3.join("SRV01.csv"), "x", json!(1)).unwrap();
-        assert_eq!(names(&tool3), ["WS01.agentc00pr"]);
-
-        // outside a case that per-timeline file goes into the tool's own, the same way
-        let d4 = folder("adopt_outside");
-        let t4 = d4.join("WS01.csv");
-        std::fs::write(d4.join("WS01.agentc00pr"), format!(r#"{{"agentc00pr_file": 1, "{}": {{"timeline": "WS01.csv", "window": {{"view": "folders"}}}}}}"#, TOOL)).unwrap();
-        assert_eq!(get(&t4, "window"), Some(json!({"view": "folders"})));
-        assert_eq!(set(&t4, "x", json!(1)).unwrap(), Home::own(&d4.join(ext("WS01", ""))));
-        assert_eq!(names(&d4), [ext("WS01", "")]);
-        assert_eq!(on_disk(&d4.join(ext("WS01", ""))), json!({"timeline": "WS01.csv", "window": {"view": "folders"}, "x": 1}));
-        // and one whose key does not read is left alone, with nothing written
-        let d5 = folder("adopt_broken");
-        std::fs::write(d5.join("WS01.agentc00pr"), "not json at all").unwrap();
-        assert_eq!(set(&d5.join("WS01.csv"), "x", json!(1)).unwrap_err().kind, Kind::Corrupt);
-        assert_eq!(names(&d5), ["WS01.agentc00pr"]);
-        for dir in [d, d2, d3, d4, d5] {
+        // inside a case: the same, and a BASE.<tool> next to the timeline too
+        let (c, tool) = case("only_one_case");
+        let t = tool.join(ext("WS01", ".csv"));
+        std::fs::write(&t, "x\n").unwrap();
+        let mut others = files_of_before(&tool, &ext("WS01", ""));
+        for (n, text) in [(ext("WS01", ""), format!(r#"{{"timeline": "{}", "window": {{"view": "hunt"}}, "{}": {{"count": 9, "table": "AAAA"}}}}"#, ext("WS01", ".csv"), TABLE)), (format!("{}.{}", ext("WS01", ""), TOOL), "not json".to_string())] {
+            std::fs::write(tool.join(&n), &text).unwrap();
+            others.push((tool.join(n), text));
+        }
+        let listed = names(&tool);
+        assert_eq!(read_all(&t).unwrap(), None);
+        let said = describe(&t);
+        assert!(said.len() == 3 && said[0].contains(CASE_FILE) && said[1].starts_with("Tables: ") && said[2].starts_with("Nothing is kept yet"), "{:?}", said);
+        assert!(!c.join(CASE_FILE).exists() && !c.join("cache").exists());
+        assert!(home_to_write(&t).unwrap().in_case());
+        assert_eq!(set(&t, "filters", json!([1])).unwrap().file, c.join(CASE_FILE));
+        assert_eq!(on_disk(&c.join(CASE_FILE))["timelines"][slot_of(&ext("WS01", ".csv"))][TOOL], json!({"timeline": ext("WS01", ".csv"), "filters": [1]}));
+        assert_eq!(get(&t, TABLE), None, "the table of the file next to the timeline is not taken");
+        assert!(!c.join("cache").exists());
+        for (p, text) in &others {
+            assert_eq!(&std::fs::read_to_string(p).unwrap(), text, "{} is as it was", p.display());
+        }
+        assert_eq!(names(&tool), listed, "nothing made and nothing removed next to the timeline");
+        for dir in [d, d2, c] {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
-    fn the_doubled_name_is_read_and_put_right_on_the_next_writing() {
-        let d = folder("doubled");
-        let t = d.join(ext("WS01", ".csv"));
-        let doubled = d.join(format!("{}.{}", ext("WS01", ""), TOOL));
-        std::fs::write(&doubled, format!(r#"{{"timeline": "{}", "theirs": [1]}}"#, ext("WS01", ".csv"))).unwrap();
-        assert_eq!(get(&t, "theirs"), Some(json!([1])), "read under the old name");
-        assert!(doubled.is_file());
-        assert!(describe(&t)[1].contains("a place of before"), "{:?}", describe(&t));
-        let home = set(&t, "window", json!({"view": "hunt"})).unwrap().file;
-        assert_eq!(home, d.join(ext("WS01", "")));
-        assert_eq!(names(&d), [ext("WS01", "")], "one file, under the right name");
-        assert_eq!(on_disk(&home), json!({"timeline": ext("WS01", ".csv"), "theirs": [1], "window": {"view": "hunt"}}));
-        let _ = std::fs::remove_dir_all(&d);
+    fn a_table_in_the_file_of_a_case_is_not_used_and_stays_as_found() {
+        // the tables of a timeline of a case are in the cache of the case: one under the
+        // tool's object of case.agentc00pr is not of this layout
+        let (c, tool) = case("stray_table");
+        let t = tool.join("WS01.csv");
+        let file = c.join(CASE_FILE);
+        let stray = json!({"count": 9, "table": "AAAA"});
+        std::fs::write(&file, json!({"agentc00pr_file": 2, "timelines": {slot_of("WS01.csv"): {TOOL: {"timeline": "WS01.csv", "window": {"view": "hunt"}, TABLE: stray}}}}).to_string()).unwrap();
+        assert_eq!(get(&t, TABLE), None, "not read");
+        assert_eq!(get(&t, "window"), Some(json!({"view": "hunt"})));
+        assert_eq!(part(&t, TABLE).unwrap_err().kind, Kind::Part);
+        // a writing of another key, of the table and a forgetting of it leave it as found,
+        // and nothing of it goes to the cache
+        set(&t, "filters", json!([1])).unwrap();
+        assert!(!c.join("cache").exists());
+        set(&t, TABLE, json!({"count": 1})).unwrap();
+        assert_eq!(get(&t, TABLE), Some(json!({"count": 1})), "the one of the cache");
+        assert_eq!(on_disk(&file)["timelines"][slot_of("WS01.csv")][TOOL], json!({"timeline": "WS01.csv", "window": {"view": "hunt"}, "filters": [1], TABLE: stray}));
+        forget(&t, &[TABLE]).unwrap();
+        assert_eq!(get(&t, TABLE), None);
+        assert!(!cache_path(&t).unwrap().exists());
+        assert_eq!(on_disk(&file)["timelines"][slot_of("WS01.csv")][TOOL][TABLE], stray);
+        let _ = std::fs::remove_dir_all(&c);
     }
 
     #[test]
@@ -1342,7 +1146,7 @@ mod tests {
     fn a_file_that_does_not_read_is_left_alone() {
         let d = folder("corrupt");
         let t = d.join("WS01.csv");
-        for (name, broken) in [(ext("WS01", ""), "{\"window\": "), (ext("WS01", ""), "[1, 2]"), ("WS01.agentc00pr".to_string(), "not json at all")] {
+        for (name, broken) in [(ext("WS01", ""), "{\"window\": "), (ext("WS01", ""), "[1, 2]")] {
             let _ = std::fs::remove_file(d.join(ext("WS01", "")));
             let file = d.join(&name);
             std::fs::write(&file, broken).unwrap();
@@ -1488,62 +1292,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_taken_only_where_the_timeline_has_none_and_a_table_of_a_case_goes_to_its_cache() {
-        let pairs = |v: Value| -> Vec<(String, Value)> { v.as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.clone())).collect() };
-        // outside a case: one file, everything in it
-        let d = folder("take");
-        let t = d.join("WS01.csv");
-        let home = home_of(&t);
-        let (did, e) = take(&t, &home, &pairs(json!({"window": {"view": "hunt"}, TABLE: {"count": 2}})));
-        assert_eq!((did, e), (vec![Took::Taken, Took::Taken], None));
-        assert_eq!(on_disk(&home.file), json!({"timeline": "WS01.csv", "window": {"view": "hunt"}, TABLE: {"count": 2}}));
-        // what is there stays; what is not is taken; the same key twice is taken once
-        let bytes = std::fs::read(&home.file).unwrap();
-        let (did, e) = take(&t, &home, &[("window".to_string(), json!({"view": "folders"})), (TABLE.to_string(), json!({"count": 2})), ("later".to_string(), json!(1)), ("later".to_string(), json!(2))]);
-        assert_eq!((did, e), (vec![Took::Kept(false), Took::Kept(true), Took::Taken, Took::Kept(false)], None));
-        assert_eq!(on_disk(&home.file), json!({"timeline": "WS01.csv", "window": {"view": "hunt"}, TABLE: {"count": 2}, "later": 1}));
-        // nothing to take: not a byte is written
-        let bytes_after = std::fs::read(&home.file).unwrap();
-        assert_ne!(bytes, bytes_after);
-        let stamp = std::fs::metadata(&home.file).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let (did, e) = take(&t, &home, &pairs(json!({"window": 1, "later": 1})));
-        assert_eq!((did, e), (vec![Took::Kept(true), Took::Kept(false)], None));
-        assert_eq!(std::fs::metadata(&home.file).unwrap().modified().unwrap(), stamp);
-        assert_eq!(take(&t, &home, &[]), (Vec::new(), None));
-        // a file that does not read: nothing is taken, and it is said
-        std::fs::write(&home.file, "{\"window\": ").unwrap();
-        let (did, e) = take(&t, &home, &pairs(json!({"window": 1})));
-        assert_eq!((did, e.map(|e| e.kind)), (vec![Took::Failed], Some(Kind::Corrupt)));
-        assert_eq!(std::fs::read_to_string(&home.file).unwrap(), "{\"window\": ");
-
-        // inside a case: the table to the cache of the case, the rest to its one file, in one writing
-        let (c, tool) = case("take_case");
-        let t = tool.join("WS01.csv");
-        let home = home_of(&t);
-        let (did, e) = take(&t, &home, &pairs(json!({TABLE: {"count": 2}, "window": {"view": "hunt"}, "filters": [1]})));
-        assert_eq!((did.len(), did.iter().all(|x| *x == Took::Taken), e), (3, true, None));
-        assert_eq!(on_disk(&c.join(CASE_FILE)), json!({"agentc00pr_file": 2, "rev": 1, "timelines": {slot_of("WS01.csv"): {TOOL: {"timeline": "WS01.csv", "window": {"view": "hunt"}, "filters": [1]}}}}));
-        assert_eq!(get(&t, TABLE), Some(json!({"count": 2})));
-        assert!(cache_path(&t).unwrap().is_file());
-        assert_eq!(names(&tool), Vec::<String>::new(), "nothing next to the timeline");
-        // again, and with another table: everything stays, nothing is written
-        let (did, e) = take(&t, &home, &[(TABLE.to_string(), json!({"count": 9})), ("window".to_string(), json!({"view": "hunt"}))]);
-        assert_eq!((did, e), (vec![Took::Kept(false), Took::Kept(true)], None));
-        assert_eq!(on_disk(&c.join(CASE_FILE))["rev"], 1);
-        assert_eq!(get(&t, TABLE), Some(json!({"count": 2})));
-        // a table alone makes no entry in the file of the case
-        let t2 = tool.join("SRV01.csv");
-        let (did, e) = take(&t2, &home_of(&t2), &[(TABLE.to_string(), json!({"count": 5}))]);
-        assert_eq!((did, e), (vec![Took::Taken], None));
-        assert!(on_disk(&c.join(CASE_FILE))["timelines"].get(slot_of("SRV01.csv")).is_none());
-        assert_eq!(on_disk(&c.join(CASE_FILE))["rev"], 1);
-        for dir in [d, c] {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-
-    #[test]
     fn a_folder_that_gives_no_locks_is_said_once_with_its_code() {
         let d = folder("nolock_said");
         no_lock(&d.join(CASE_FILE));
@@ -1573,7 +1321,6 @@ mod tests {
         let want = [
             (Kind::Corrupt, C::StateCorrupt, "ERR_STATE_CORRUPT_17001"),
             (Kind::Write, C::StateWrite, "ERR_STATE_WRITE_17002"),
-            (Kind::Adopt, C::StateAdopt, "ERR_STATE_ADOPT_17003"),
             (Kind::Busy, C::StateBusy, "ERR_STATE_BUSY_17004"),
             (Kind::Part, C::StatePart, "ERR_STATE_PART_17005"),
             (Kind::Other, C::StateOther, "ERR_STATE_OTHER_17007"),
@@ -1596,34 +1343,5 @@ mod tests {
         assert!(e.kind == Kind::Write && e.text.contains("WS01.x cannot be written") && e.text.contains("permissions"), "{e}");
         let e = said(casefile::Error::Corrupt(PathBuf::from("WS01.x")));
         assert!(e.kind == Kind::Corrupt && e.text.contains("never written over") || e.text.contains("left as it is"), "{e}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_file_of_before_that_cannot_be_removed_is_err_state_adopt_and_nothing_is_lost() {
-        use std::os::unix::fs::PermissionsExt;
-        // a case; next to the timeline, in a folder that cannot be written, the tool's own
-        // file of before the case was one
-        let d = folder("adopt_fails");
-        std::fs::write(d.join(casefile::CASE_MARK), "{}").unwrap();
-        let host = d.join("processed");
-        std::fs::create_dir_all(&host).unwrap();
-        let t = host.join("WS01.csv");
-        let old = own_path(&t);
-        std::fs::write(&old, r#"{"timeline": "WS01.csv", "window": {"view": "hunt"}}"#).unwrap();
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let got = set(&t, "filters", json!([1]));
-        let still = old.is_file();
-        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // (root removes anything: the adoption goes through then)
-        if still {
-            let e = got.unwrap_err();
-            assert_eq!(e.kind, Kind::Adopt, "{e}");
-            assert!(e.to_string().starts_with("[ERR_STATE_ADOPT_17003]") && e.text.contains("could not be removed"), "{e}");
-            assert_eq!(std::fs::read_to_string(&old).unwrap(), r#"{"timeline": "WS01.csv", "window": {"view": "hunt"}}"#, "the file of before is as it was");
-            // what it held is in the file of the case all the same: nothing was lost
-            assert_eq!(on_disk(&d.join(casefile::CASE_FILE))["timelines"]["processed/WS01.csv"][TOOL]["window"], json!({"view": "hunt"}));
-        }
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

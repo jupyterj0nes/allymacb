@@ -190,10 +190,11 @@ Size: 43512 bytes in WS01.allymacb
 - **The file is JSON**, written whole through a temporary file that takes its place, with a lock on it while it is read and written, so two programs (two windows, a window and a command line, allymacb and agentc00pr) do not lose each other's changes. Keys allymacb does not know, at any depth, are written back as they were found. Inside `case.agentc00pr` allymacb reads and writes only its own object of its own timeline; `case.json` is never written.
 - **A part that does not read is set aside alone** (`ERR_STATE_UNREAD_17014`). The file is read part by part: `window.span`, `window.widths.size`, `window.quick.hunt`, `filters[2]`, `agentc00pr.case`. A part that is there and is not of the kind this allymacb reads (`"span": "decade"`, `"newest_first": "yes"`, a view or a column a later allymacb added, a saved filter whose `filter` is not text) is not used: the window takes the usual value for it, says once which parts (`--state` names them too), and every later writing puts each of them back exactly as it was found. Everything else is read and written as always, so a file a later allymacb wrote loses nothing by being opened with this one. A setting whose part does not read is not remembered until the part is repaired or taken out of the file; a saved filter that does not read is not listed and cannot be saved over, renamed or deleted.
 - **A file that does not read is never written over** (`ERR_STATE_CORRUPT_17001`): the window says so, works, and remembers nothing until the file is repaired or removed. A folder that cannot be written is `ERR_STATE_WRITE_17002`; a file held by another program for more than 5 seconds is `ERR_STATE_BUSY_17004`; a network share that gives no file locks is said once (`ERR_STATE_NO_LOCK_17009`) and written without one.
-- **Two timelines that would share a name**: `WS01.csv` and `WS01.allymacb.csv` both ask for `WS01.allymacb`. The file names its timeline in a `"timeline"` key; the second one takes `WS01.allymacb.allymacb`.
+- **Two timelines that would share a name**: `WS01.csv` and `WS01.allymacb.csv` both ask for `WS01.allymacb`. The file names its timeline in a `"timeline"` key; the second one takes `WS01.allymacb.allymacb`, for as long as `WS01.allymacb` is the file of `WS01.csv`. Alone in its folder, `WS01.allymacb.csv` has `WS01.allymacb`.
+- **No other file is looked at.** The place in the table above is the only one read and the only one written. A file an earlier build kept somewhere else (a `NAME.hunt.csv` beside the timeline, a `NAME.agentc00pr` for each timeline, a `BASE.allymacb` next to a timeline that is inside a case, a `NAME.allymacb.allymacb` while `NAME.allymacb` is free) is not read, not moved, not removed and not mentioned, and there is no option that takes it in.
 - **Pictures write nothing.** `--ui-shot` reads what is remembered and never changes it.
 
-**The hunt's table.** A run with `--investigation-from` and `-o timeline.csv` keeps the hunt's own table (the one `--hunt-out` writes: rank, p, q, signature, evidence of each record tested) with the timeline, so the Hunt view and `--findings-out` have it without naming a second file: outside a case, packed inside `BASE.allymacb`; inside a case, in `cache/allymacb/<path of the timeline>.json` of the case, because megabytes do not belong in the file every tool reads. It is a table that can be worked out again: the same run produces it. It is kept together with the number of rows of the timeline and a hash of the columns it was worked out from (`time_created`, `meta`, `file_name`); when the timeline no longer matches, the table is not used and the window says so (`ERR_STATE_STALE_17006`). Verdicts and notes are not in that hash: marking rows does not make the table stale. `--hunt-out` still writes the CSV where asked. A `NAME.hunt.csv` an older version left beside the timeline is read as before; the first time the window opens that timeline it is copied into the one file, read back to check it, and then removed. The table cannot be worked out from the timeline alone: its rank, p, q, signature and evidence come from the evidence and the baseline of the run, and the 19 columns do not hold them. So when none is kept, or the one kept is stale, nothing is made in its place: the Hunt view and `--findings-out` list the records the rows say the hunt flagged (worked out from the rows, on the thread that reads the timeline, never the one that draws), without the figures only the table has, and a stale table stays where it is until a run over the evidence keeps another.
+**The hunt's table.** A run with `--investigation-from` and `-o timeline.csv` keeps the hunt's own table (the one `--hunt-out` writes: rank, p, q, signature, evidence of each record tested) with the timeline, so the Hunt view and `--findings-out` have it without naming a second file: outside a case, packed inside `BASE.allymacb`; inside a case, in `cache/allymacb/<path of the timeline>.json` of the case, because megabytes do not belong in the file every tool reads. It is a table that can be worked out again: the same run produces it. It is kept together with the number of rows of the timeline and a hash of the columns it was worked out from (`time_created`, `meta`, `file_name`); when the timeline no longer matches, the table is not used and the window says so (`ERR_STATE_STALE_17006`). Verdicts and notes are not in that hash: marking rows does not make the table stale. `--hunt-out` still writes the CSV where asked; a CSV written that way is read back only when it is named with `--ui-hunt`, wherever it is. The table cannot be worked out from the timeline alone: its rank, p, q, signature and evidence come from the evidence and the baseline of the run, and the 19 columns do not hold them. So when none is kept, or the one kept is stale, nothing is made in its place: the Hunt view and `--findings-out` list the records the rows say the hunt flagged (worked out from the rows, on the thread that reads the timeline, never the one that draws), without the figures only the table has, and a stale table stays where it is until a run over the evidence keeps another.
 
 | To get | Command |
 |---|---|
@@ -201,102 +202,7 @@ Size: 43512 bytes in WS01.allymacb
 | One part as JSON (`window`, `filters`, `agentc00pr`, `hunt`, any other key, or `all`) | `allymacb --state WS01.csv --state-part window` |
 | The hunt's table as the CSV `--hunt-out` wrote | `allymacb --state WS01.csv --state-part hunt-table --state-out hunt.csv` |
 
-| Take the files an older allymacb left, from any folder | `allymacb --state WS01.csv --state-adopt old/WS01.hunt.csv old/WS01.allymacb` (`--state-json` for a program) |
-
 `--state-out` writes to a file and not to standard output; it does not write over a file that exists. `--state` reads only that file (and the cache of the table): the timeline is not loaded, so it answers at once on a timeline of any size.
-
-### Files of an older allymacb, from another folder: `--state-adopt`
-
-A timeline that is copied somewhere (agentc00pr copies it into a case as `processed/<host>/allymacb/NAME.allymacb.csv`) leaves behind what older versions of allymacb wrote next to the original. `--state <CSV> --state-adopt <FILE>...` takes those files into what is kept for the copy: its `BASE.allymacb`, or the `case.agentc00pr` of its case, with the hunt's table in `cache/allymacb/` of the case. The files can be in any folder and carry the name of another timeline. It is a copy: the files given are only read, never changed, moved or removed.
-
-```
-allymacb --state /cases/one/processed/SRV01/allymacb/SRV01.allymacb.csv \
-         --state-adopt /results/SRV01.hunt.csv /results/SRV01.allymacb --state-json
-```
-
-What a file is is told by the end of its name and checked by its content:
-
-| The file | Kind | What is done |
-|---|---|---|
-| `NAME.hunt.csv` | `hunt_table` | Goes under `hunt`, packed, when its header is the one of the table `--hunt-out` writes and it speaks of at least one record the rows of this timeline say the hunt flagged. The timeline is read for that check. |
-| `NAME.allymacb` | `state` | Each key goes under the same key (`window`, `filters`, `hunt`, any other), but for `timeline` and `agentc00pr`, which name the other timeline and the case it was taken to. A `hunt` table in it is taken only when its row count and content mark are the ones of this timeline. The row picked (`window.row.file`) is named with this timeline's file. |
-| a per-timeline `NAME.agentc00pr` | `agentc00pr_state` | The keys of its `allymacb` object, the same way. The objects of other tools in it are theirs. |
-| a summary `--resident-report` wrote | `resident_report` | Nothing: it is a document for people. |
-| anything else | `other` | Nothing: it is not allymacb's. |
-
-Each file ends in one outcome:
-
-| Outcome | Code | Meaning |
-|---|---|---|
-| `taken` | none | Written, and read back to check. |
-| `kept_existing` | `ERR_STATE_ADOPT_KEPT_17015` | The timeline already has that key. A key that is kept is never written over. |
-| `empty` | `ERR_STATE_ADOPT_EMPTY_17016` | No bytes, a table with no line, or no key to take. |
-| `unreadable` | `ERR_STATE_ADOPT_17003` | Not there, not text, not JSON, or a table that does not unpack. The other files are still taken. |
-| `stale` | `ERR_STATE_STALE_17006` | A hunt table of another timeline, or of another content of this one. |
-| `not_mine` | `ERR_STATE_ADOPT_NOT_MINE_17017` | Not a file allymacb keeps things in: another tool's, the `case.agentc00pr` of a whole case, a `NAME.hunt.csv` with another header. |
-| `document` | `ERR_STATE_ADOPT_DOCUMENT_17018` | A `--resident-report` summary: allymacb never reads it back, so where it goes is for whoever copies the timeline to decide. |
-| `not_written` | the code of why (`ERR_STATE_WRITE_17002`, `ERR_STATE_CORRUPT_17001`, `ERR_STATE_BUSY_17004`, `ERR_STATE_OTHER_17007`) | What is kept for the timeline could not be written. |
-
-The keys go in one writing under the lock of the file, where what is already there is decided, so other programs writing at the same moment lose nothing and no key is taken twice. When nothing is taken nothing is written: a second run leaves every file as it was, byte for byte, with the same `rev`. A file with a part this allymacb does not read is taken as found and the part is named (`unread`, `ERR_STATE_UNREAD_17014`).
-
-The exit code is 0 when every file was taken or left for one of the reasons above, 2 when what is kept could not be written, 1 for a mistake in what was asked (the timeline is not there).
-
-Without `--state-json` the result is lines for a person on standard output. With it, standard output holds one JSON object and nothing else (the lines go to standard error):
-
-```json
-{
-  "allymacb_adopt": 1,
-  "changed": true,
-  "error": null,
-  "files": [
-    {
-      "code": null,
-      "detail": "read into /cases/one/cache/allymacb/processed/SRV01/allymacb/SRV01.allymacb.csv.json (the cache of the case, where its tables are kept) as `hunt` (it speaks of 2 of the 2 record(s) the hunt flagged in this timeline). The file is as it was",
-      "key": "hunt",
-      "keys_kept": [],
-      "keys_taken": [
-        "hunt"
-      ],
-      "kind": "hunt_table",
-      "outcome": "taken",
-      "path": "/results/SRV01.hunt.csv",
-      "unread": []
-    },
-    {
-      "code": null,
-      "detail": "read into /cases/one/case.agentc00pr (timeline \"processed/SRV01/allymacb/SRV01.allymacb.csv\") as `filters`; `hunt` already kept for the timeline, left as kept. The file is as it was",
-      "key": null,
-      "keys_kept": [
-        "hunt"
-      ],
-      "keys_taken": [
-        "filters"
-      ],
-      "kind": "state",
-      "outcome": "taken",
-      "path": "/results/SRV01.allymacb",
-      "unread": []
-    }
-  ],
-  "kept_in": "/cases/one/case.agentc00pr",
-  "rev": 1,
-  "slot": "processed/SRV01/allymacb/SRV01.allymacb.csv",
-  "timeline": "/cases/one/processed/SRV01/allymacb/SRV01.allymacb.csv"
-}
-```
-
-| Field | What |
-|---|---|
-| `allymacb_adopt` | The version of this object: 1. |
-| `timeline` | The CSV, as a whole path. |
-| `kept_in` | The file what is kept for the timeline is in. |
-| `slot` | The key of the timeline in the file of a case; `null` outside a case. |
-| `changed` | Whether anything was written: that file or, for a table of a timeline of a case, the cache of the case. |
-| `rev` | The count of writings of the file of a case; 0 for `BASE.allymacb`, which keeps no count; `null` when the file is not there. |
-| `error` | `null`, or why what is kept could not be written, with its code in front. |
-| `files[]` | One object a file given, in the order given: `path` (as given), `kind`, `outcome`, `code` (`null` when taken), `key` (the key a file of one key goes under, `null` for a file of several), `keys_taken`, `keys_kept`, `unread` (the parts this allymacb does not read), `detail` (a sentence). |
-
-The fields of an object are printed in alphabetical order, as above.
 
 ## Saved filters
 
@@ -325,7 +231,7 @@ Window options need `--ui`. The ones marked *both* also narrow the tables writte
 |---|---|
 | `--ui` | Open the window. Cannot go with `-f`, `-d`, `-u`, `-o` or any option that reads evidence. |
 | `--ui-timeline <CSV>` | A timeline to open; repeat for several. *both* |
-| `--ui-hunt <CSV>` | The hunt's own table (`--hunt-out`): rank, p, q and signature of each finding. Without it, the table kept with the first timeline is read (see [What is remembered](#what-is-remembered)), or a `<name>.hunt.csv` an older version left beside it. *both* |
+| `--ui-hunt <CSV>` | The hunt's own table (`--hunt-out`): rank, p, q and signature of each finding. Without it, the table kept with the first timeline is read when it is of the content the timeline has (see [What is remembered](#what-is-remembered)); no other file is looked at. *both* |
 | `--ui-view <VIEW>` | `timeline` (default), `hunt` or `folders`. |
 | `--ui-from <TIME>`, `--ui-to <TIME>` | The time range, UTC: `YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]` or RFC 3339. The end is included. *both* |
 | `--ui-filter <FILTER>` | The text of the filter box; repeatable. *both* |
@@ -362,7 +268,6 @@ Each of these works on `--ui-timeline` with the same `--ui-from`, `--ui-to`, `--
 | The agentc00pr button | `--to-agentc00pr <FOLDER>` (`--agentc00pr-name <NAME>` for a new case) |
 | A saved filter | `--use-filter <NAME>`; `--state <CSV>` with `--save-filter`, `--list-filters`, `--rename-filter`, `--delete-filter` ([Saved filters](#saved-filters)) |
 | What is remembered of the timeline | `--state <CSV>`, `--state-part <NAME>`, `--state-out <FILE>` ([What is remembered](#what-is-remembered)) |
-| (no window does this: it is for a timeline copied somewhere) | `--state <CSV> --state-adopt <FILE>...`, `--state-json` ([Files of an older allymacb](#files-of-an-older-allymacb-from-another-folder---state-adopt)) |
 
 ```
 # the births of the afternoon in Temp, as a CSV
@@ -414,6 +319,6 @@ allymacb --ui --ui-timeline t.csv --ui-view hunt --ui-renderer picture --ui-shot
 
 Every failure says what happened with a code (`[ERR_…]`), in a line across the window or on standard error, and where there is one, the way out as a button: **Read it again** when another program wrote the timeline, **Save again** when a write of marks failed (the marks are kept in the window meanwhile and the status line counts them as not saved).
 
-The codes of the window, of the tables and of what is remembered are E11001 to E17018, listed with their meaning in [output.md](output.md#error-codes).
+The codes of the window, of the tables and of what is remembered are E11001 to E17014, listed with their meaning in [output.md](output.md#error-codes).
 
 A build without the window (`cargo build --no-default-features`) keeps every command-line option of this page; `--ui` says `ERR_WINDOW_NOT_BUILT_15001`.

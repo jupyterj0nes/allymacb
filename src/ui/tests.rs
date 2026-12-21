@@ -2164,21 +2164,23 @@ fn a_picture_of_the_window_reads_what_is_remembered_and_writes_nothing() {
     w.key(Key::H);
     drop(w);
     let kept = std::fs::read(d.join("timeline.allymacb")).unwrap();
-    // a hunt table an older run left beside the timeline: a picture does not take it in
+    // a hunt table beside the timeline is a file like any other: not looked at
     write(&d, "timeline.hunt.csv", &format!("{}\n1,yes,0.0001,0.002,2026-11-03,2026-11-03T00:00:00Z,2026-11-03T00:00:00Z,C,file0003,,future,1,0,timestomp,why,evidence,,,meta=1003-128-1,0.0001,87\n", crate::hunt::HUNT_HEADER));
     let shot = d.join("shot.png");
     picture_within(StartOptions { timelines: vec![p.clone()], shot: Some(shot.clone()), shot_after: Some(0.0), shot_scale: 1.0, filters: vec!["temp".to_string()], given: Given { filter: true, ..Default::default() }, ..Default::default() }, std::time::Duration::from_secs(60)).unwrap();
     assert!(shot.is_file());
     assert_eq!(std::fs::read(d.join("timeline.allymacb")).unwrap(), kept, "a picture is not a session");
     assert_eq!(names(&d), ["shot.png", "timeline.allymacb", "timeline.csv", "timeline.hunt.csv"]);
-    // the window does take it in: one file next to the timeline
+    // nor by the window: it is not read, not taken in and not removed
+    let beside = std::fs::read(d.join("timeline.hunt.csv")).unwrap();
     let w = again(&p);
-    assert!(w.app.hunt_table.as_deref().is_some_and(|t| t.contains("measured 1")), "{:?}", w.app.hunt_table);
-    drop(w);
-    assert_eq!(names(&d), ["shot.png", "timeline.allymacb", "timeline.csv"]);
-    let w = again(&p);
-    assert!(w.app.hunt_table.is_some(), "read from the one file the next time");
+    assert!(w.app.hunt_table.is_none(), "{:?}", w.app.hunt_table);
+    assert!(w.app.findings.iter().all(|f| f.tested.is_none()));
     assert!(w.app.banners.is_empty());
+    drop(w);
+    assert_eq!(names(&d), ["shot.png", "timeline.allymacb", "timeline.csv", "timeline.hunt.csv"]);
+    assert_eq!(std::fs::read(d.join("timeline.hunt.csv")).unwrap(), beside);
+    assert!(json_in(&d.join("timeline.allymacb")).get("hunt").is_none(), "and nothing of it is kept");
 }
 
 /// The hunt's own table (rank, p, q, signature and evidence of every record tested) comes

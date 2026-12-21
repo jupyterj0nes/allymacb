@@ -137,7 +137,6 @@ pub enum ErrorCode {
     // What allymacb keeps of a timeline, in one file (E17xxx, see docs/window.md)
     StateCorrupt = 17001,
     StateWrite = 17002,
-    StateAdopt = 17003,
     StateBusy = 17004,
     StatePart = 17005,
     StateStale = 17006,
@@ -149,10 +148,6 @@ pub enum ErrorCode {
     SavedFilterNotFound = 17012,
     SavedFilterEmpty = 17013,
     StateUnread = 17014,
-    StateAdoptKept = 17015,
-    StateAdoptEmpty = 17016,
-    StateAdoptNotMine = 17017,
-    StateAdoptDocument = 17018,
 }
 
 impl ErrorCode {
@@ -267,7 +262,6 @@ impl ErrorCode {
             ErrorCode::ExportBadDepth => "ERR_EXPORT_BAD_DEPTH_16004",
             ErrorCode::StateCorrupt => "ERR_STATE_CORRUPT_17001",
             ErrorCode::StateWrite => "ERR_STATE_WRITE_17002",
-            ErrorCode::StateAdopt => "ERR_STATE_ADOPT_17003",
             ErrorCode::StateBusy => "ERR_STATE_BUSY_17004",
             ErrorCode::StatePart => "ERR_STATE_PART_17005",
             ErrorCode::StateStale => "ERR_STATE_STALE_17006",
@@ -279,10 +273,6 @@ impl ErrorCode {
             ErrorCode::SavedFilterNotFound => "ERR_STATE_FILTER_NOT_FOUND_17012",
             ErrorCode::SavedFilterEmpty => "ERR_STATE_FILTER_EMPTY_17013",
             ErrorCode::StateUnread => "ERR_STATE_UNREAD_17014",
-            ErrorCode::StateAdoptKept => "ERR_STATE_ADOPT_KEPT_17015",
-            ErrorCode::StateAdoptEmpty => "ERR_STATE_ADOPT_EMPTY_17016",
-            ErrorCode::StateAdoptNotMine => "ERR_STATE_ADOPT_NOT_MINE_17017",
-            ErrorCode::StateAdoptDocument => "ERR_STATE_ADOPT_DOCUMENT_17018",
         }
     }
 }
@@ -373,10 +363,9 @@ pub const TABLE_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::ExportBadDepth, "`--folders-depth` is not a number from 0 to 32"),
     (ErrorCode::StateCorrupt, "The file allymacb keeps of a timeline (`BASE.allymacb`, or the `case.agentc00pr` of its case) is there and is not a JSON object: it is left as it is and never written over"),
     (ErrorCode::StateWrite, "That file could not be written (a folder without write permission, a full disk): what is remembered stays in the window until it closes"),
-    (ErrorCode::StateAdopt, "A file an older version left (the doubled name, a `NAME.agentc00pr`, a `NAME.hunt.csv`), next to the timeline or given with `--state-adopt`, could not be taken into the one file (it is not there, does not read, or did not read back the same): it is left where it is"),
     (ErrorCode::StateBusy, "Another program held that file for more than 5 seconds: the change is written at the next one, or when the window closes"),
     (ErrorCode::StatePart, "`--state-part` names a part that is not kept of the timeline"),
-    (ErrorCode::StateStale, "The hunt table kept, or one given with `--state-adopt`, was worked out from another content of the timeline than the one read now: it is not used (a warning)"),
+    (ErrorCode::StateStale, "The hunt table kept was worked out from another content of the timeline than the one read now: it is not used (a warning)"),
     (ErrorCode::StateOther, "The file under the name this timeline would use is the one of another timeline: nothing is written to it"),
     (ErrorCode::StateTable, "The hunt table kept cannot be read back (cut, or packed in a way this allymacb does not know): it is not used (a warning)"),
     (ErrorCode::StateNoLock, "The folder gives no file locks (a network share): what is kept is written and read back to check it, but two programs saving in the same instant could lose a change (a warning)"),
@@ -385,10 +374,6 @@ pub const TABLE_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::SavedFilterNotFound, "No filter is saved under that name for the timeline"),
     (ErrorCode::SavedFilterEmpty, "`--save-filter` with no filter to save: give `--ui-filter`, `--ui-from` or `--ui-to` with it"),
     (ErrorCode::StateUnread, "One part of what is kept of a timeline is not of the kind this allymacb reads (a value of another type, a word a later allymacb added): that part alone is not used, it is left in the file and written back as found with every writing, and the rest is used (a warning)"),
-    (ErrorCode::StateAdoptKept, "`--state-adopt`: the timeline already has that part kept, and a part that is kept is never written over: the file given is left as it is (not a failure)"),
-    (ErrorCode::StateAdoptEmpty, "`--state-adopt`: the file given has nothing to take (no bytes, a table with no line, no key besides the ones that name its timeline) (not a failure)"),
-    (ErrorCode::StateAdoptNotMine, "`--state-adopt`: the file given is not one allymacb keeps things in (another tool's file, the file of a whole case, a `NAME.hunt.csv` that is not a hunt table): it is left as it is (not a failure)"),
-    (ErrorCode::StateAdoptDocument, "`--state-adopt`: the file given is a document for people, which allymacb never reads back: where it goes is for whoever copies the timeline to decide (not a failure)"),
 ];
 
 impl fmt::Display for ErrorCode {

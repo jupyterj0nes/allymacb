@@ -264,8 +264,8 @@ pub fn run(ask: &Ask, out: &mut dyn Write) -> Result<Done> {
     if let Some(path) = &ask.findings_out {
         let mut findings = summary::findings(&t, shown);
         // the hunt's own table: the one named, or the one kept with the first timeline
-        // (read, never taken in or changed, by a table written from the command line)
-        let read = super::hunttable::read_for(&ask.timelines[0], ask.hunt.as_deref(), &mut findings, false);
+        // (read, never changed)
+        let read = super::hunttable::read_for(&ask.timelines[0], ask.hunt.as_deref(), &mut findings);
         if let Some((_, Err(e))) = read.spoken {
             return Err(e);
         }

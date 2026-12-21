@@ -194,10 +194,9 @@ The window (`--ui`) and the tables of a timeline written with no window (`--filt
 | E16004 | `ERR_EXPORT_BAD_DEPTH_16004` | `--folders-depth` is not a number from 0 to 32 |
 | E17001 | `ERR_STATE_CORRUPT_17001` | The file allymacb keeps of a timeline (`BASE.allymacb`, or the `case.agentc00pr` of its case) is there and is not a JSON object: it is left as it is and never written over |
 | E17002 | `ERR_STATE_WRITE_17002` | That file could not be written (a folder without write permission, a full disk): what is remembered stays in the window until it closes |
-| E17003 | `ERR_STATE_ADOPT_17003` | A file an older version left (the doubled name, a `NAME.agentc00pr`, a `NAME.hunt.csv`), next to the timeline or given with `--state-adopt`, could not be taken into the one file (it is not there, does not read, or did not read back the same): it is left where it is |
 | E17004 | `ERR_STATE_BUSY_17004` | Another program held that file for more than 5 seconds: the change is written at the next one, or when the window closes |
 | E17005 | `ERR_STATE_PART_17005` | `--state-part` names a part that is not kept of the timeline |
-| E17006 | `ERR_STATE_STALE_17006` | The hunt table kept, or one given with `--state-adopt`, was worked out from another content of the timeline than the one read now: it is not used (a warning) |
+| E17006 | `ERR_STATE_STALE_17006` | The hunt table kept was worked out from another content of the timeline than the one read now: it is not used (a warning) |
 | E17007 | `ERR_STATE_OTHER_17007` | The file under the name this timeline would use is the one of another timeline: nothing is written to it |
 | E17008 | `ERR_STATE_TABLE_17008` | The hunt table kept cannot be read back (cut, or packed in a way this allymacb does not know): it is not used (a warning) |
 | E17009 | `ERR_STATE_NO_LOCK_17009` | The folder gives no file locks (a network share): what is kept is written and read back to check it, but two programs saving in the same instant could lose a change (a warning) |
@@ -206,7 +205,3 @@ The window (`--ui`) and the tables of a timeline written with no window (`--filt
 | E17012 | `ERR_STATE_FILTER_NOT_FOUND_17012` | No filter is saved under that name for the timeline |
 | E17013 | `ERR_STATE_FILTER_EMPTY_17013` | `--save-filter` with no filter to save: give `--ui-filter`, `--ui-from` or `--ui-to` with it |
 | E17014 | `ERR_STATE_UNREAD_17014` | One part of what is kept of a timeline is not of the kind this allymacb reads (a value of another type, a word a later allymacb added): that part alone is not used, it is left in the file and written back as found with every writing, and the rest is used (a warning) |
-| E17015 | `ERR_STATE_ADOPT_KEPT_17015` | `--state-adopt`: the timeline already has that part kept, and a part that is kept is never written over: the file given is left as it is (not a failure) |
-| E17016 | `ERR_STATE_ADOPT_EMPTY_17016` | `--state-adopt`: the file given has nothing to take (no bytes, a table with no line, no key besides the ones that name its timeline) (not a failure) |
-| E17017 | `ERR_STATE_ADOPT_NOT_MINE_17017` | `--state-adopt`: the file given is not one allymacb keeps things in (another tool's file, the file of a whole case, a `NAME.hunt.csv` that is not a hunt table): it is left as it is (not a failure) |
-| E17018 | `ERR_STATE_ADOPT_DOCUMENT_17018` | `--state-adopt`: the file given is a document for people, which allymacb never reads back: where it goes is for whoever copies the timeline to decide (not a failure) |
