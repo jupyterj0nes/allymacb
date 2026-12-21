@@ -118,6 +118,8 @@ Usage: allymacb [OPTIONS]
   -d, --dir <DIRECTORIES>...   Triage folder or evidence directory. Repeatable.
   -u, --usn <USN>              Standalone $UsnJrnl:$J.
   -o, --output <OUTPUT>        CSV path. Without it the CSV goes to stdout.
+      --overwrite              Replace -o / --hunt-out when already there (else E9003).
+                               An output that is an evidence file is always refused (E9002).
   -m, --drive <DRIVE>          Drive letter for NTFS paths [default: C].
   -n, --file-name              Also emit $FILE_NAME (0x30) timestamps.
   -r, --resident <DIR>         Dump resident $DATA streams into this folder, new or empty.

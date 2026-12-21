@@ -458,6 +458,84 @@ impl TimelineWriter {
     }
 }
 
+/// Where a path lands, the same for every way of writing one place: `./a.csv` and
+/// `a.csv`, `dir/../a.csv`, a link and what it points at. A file not made yet is its
+/// folder made whole, with its name.
+pub fn whole_path(p: &Path) -> std::path::PathBuf {
+    if let Ok(w) = std::fs::canonicalize(p) {
+        return w;
+    }
+    let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match (std::fs::canonicalize(dir), p.file_name()) {
+        (Ok(d), Some(name)) => d.join(name),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// Whether two paths name one file: the same place written two ways, or two names of
+/// one file (a hard link), when both are there.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if whole_path(a) == whole_path(b) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+/// What a run is about to write over, checked before any evidence is read: the outputs
+/// (`-o`, `--hunt-out`, each with the option it came from) against the evidence given
+/// (`-f`, `-u` files and `-d` folders), against each other, and against what is there.
+///
+/// - E9002: an output is one of the evidence files, or a file already inside an evidence
+///   folder. Never written, `--overwrite` or not: it is evidence.
+/// - E9004: two outputs are one file, however they are written.
+/// - E9003: an output is there and `overwrite` is not given.
+pub fn check_outputs(outputs: &[(&str, &Path)], files: &[&Path], folders: &[&Path], overwrite: bool) -> Result<()> {
+    let err = |code, message: String| Err(AllyError::Csv { code, message });
+    for (opt, out) in outputs {
+        if let Some(f) = files.iter().find(|f| same_file(out, f)) {
+            return err(
+                ErrorCode::OutputIsEvidence,
+                format!("{} {}: this is the evidence file {}; it would be written over. Name another file for the output", opt, out.display(), f.display()),
+            );
+        }
+        if out.exists() {
+            let here = whole_path(out);
+            if let Some(d) = folders.iter().find(|d| here.starts_with(whole_path(d))) {
+                return err(
+                    ErrorCode::OutputIsEvidence,
+                    format!("{} {}: this file is inside the evidence folder {} and may be evidence; it would be written over. Name a file outside it", opt, out.display(), d.display()),
+                );
+            }
+        }
+    }
+    for (i, (opt_a, a)) in outputs.iter().enumerate() {
+        if let Some((opt_b, b)) = outputs[i + 1..].iter().find(|(_, b)| same_file(a, b)) {
+            return err(
+                ErrorCode::OutputsCollide,
+                format!("{} {} and {} {} are one file: the second would write over the first. Name two files", opt_a, a.display(), opt_b, b.display()),
+            );
+        }
+    }
+    if !overwrite {
+        for (opt, out) in outputs {
+            if out.exists() {
+                return err(
+                    ErrorCode::OutputExists,
+                    format!("{} {}: the file is already there; nothing was read or written. Add --overwrite to replace it, or name a new file", opt, out.display()),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +625,93 @@ mod tests {
         assert!(format_csv_row(&e).ends_with(",habitual,0,,,"));
         e.mark = Some(Arc::new(Mark { state: State::Baseline, score: None, why: String::new() }));
         assert!(format_csv_row(&e).ends_with(",baseline,,,,"));
+    }
+
+    /// A new empty folder of its own for one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("allymacb_outputs_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn code_of(r: Result<()>) -> Option<ErrorCode> {
+        r.err().map(|e| e.code())
+    }
+
+    #[test]
+    fn output_that_is_the_evidence_file_is_refused_even_with_overwrite() {
+        let d = scratch("evidence");
+        let mft = d.join("MFT");
+        std::fs::write(&mft, b"FILE0").unwrap();
+        for ow in [false, true] {
+            assert_eq!(code_of(check_outputs(&[("-o", &mft)], &[&mft], &[], ow)), Some(ErrorCode::OutputIsEvidence));
+        }
+        // the same file written another way
+        let dotted = d.join(".").join("MFT");
+        assert_eq!(code_of(check_outputs(&[("-o", &dotted)], &[&mft], &[], true)), Some(ErrorCode::OutputIsEvidence));
+        let up = d.join("sub").join("..").join("MFT");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        assert_eq!(code_of(check_outputs(&[("--hunt-out", &up)], &[&mft], &[], true)), Some(ErrorCode::OutputIsEvidence));
+        assert_eq!(std::fs::read(&mft).unwrap(), b"FILE0", "nothing written");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_that_is_a_link_to_the_evidence_is_refused() {
+        let d = scratch("links");
+        let mft = d.join("MFT");
+        std::fs::write(&mft, b"FILE0").unwrap();
+        let soft = d.join("soft.csv");
+        std::os::unix::fs::symlink(&mft, &soft).unwrap();
+        let hard = d.join("hard.csv");
+        std::fs::hard_link(&mft, &hard).unwrap();
+        for out in [&soft, &hard] {
+            assert_eq!(code_of(check_outputs(&[("-o", out)], &[&mft], &[], true)), Some(ErrorCode::OutputIsEvidence), "{}", out.display());
+        }
+    }
+
+    #[test]
+    fn output_already_inside_an_evidence_folder_is_refused_a_new_one_is_not() {
+        let d = scratch("folder");
+        let ev = d.join("ev");
+        std::fs::create_dir_all(ev.join("C")).unwrap();
+        let inside = ev.join("C").join("$MFT");
+        std::fs::write(&inside, b"FILE0").unwrap();
+        assert_eq!(code_of(check_outputs(&[("-o", &inside)], &[], &[&ev], true)), Some(ErrorCode::OutputIsEvidence));
+        let fresh = ev.join("new.csv");
+        assert_eq!(code_of(check_outputs(&[("-o", &fresh)], &[], &[&ev], false)), None);
+    }
+
+    #[test]
+    fn two_outputs_that_are_one_file_are_refused() {
+        let d = scratch("collide");
+        let a = d.join("a.csv");
+        let b = d.join(".").join("a.csv");
+        assert_eq!(code_of(check_outputs(&[("-o", &a), ("--hunt-out", &b)], &[], &[], true)), Some(ErrorCode::OutputsCollide));
+        assert_eq!(code_of(check_outputs(&[("-o", &a), ("--hunt-out", &a)], &[], &[], false)), Some(ErrorCode::OutputsCollide));
+        let other = d.join("b.csv");
+        assert_eq!(code_of(check_outputs(&[("-o", &a), ("--hunt-out", &other)], &[], &[], false)), None);
+    }
+
+    #[test]
+    fn existing_output_needs_overwrite() {
+        let d = scratch("exists");
+        let tl = d.join("tl.csv");
+        assert_eq!(code_of(check_outputs(&[("-o", &tl)], &[], &[], false)), None, "a new file is fine");
+        std::fs::write(&tl, b"verdicts typed in").unwrap();
+        assert_eq!(code_of(check_outputs(&[("-o", &tl)], &[], &[], false)), Some(ErrorCode::OutputExists));
+        assert_eq!(code_of(check_outputs(&[("-o", &tl)], &[], &[], true)), None);
+        let hunt = d.join("h.csv");
+        std::fs::write(&hunt, b"x").unwrap();
+        assert_eq!(code_of(check_outputs(&[("-o", &d.join("new.csv")), ("--hunt-out", &hunt)], &[], &[], false)), Some(ErrorCode::OutputExists));
+    }
+
+    #[test]
+    fn output_codes_have_their_identifiers() {
+        assert_eq!(ErrorCode::OutputIsEvidence.as_str(), "ERR_OUTPUT_IS_EVIDENCE_9002");
+        assert_eq!(ErrorCode::OutputExists.as_str(), "ERR_OUTPUT_EXISTS_9003");
+        assert_eq!(ErrorCode::OutputsCollide.as_str(), "ERR_OUTPUTS_COLLIDE_9004");
+        assert_eq!(ErrorCode::OutputExists.short(), "E9003");
     }
 }

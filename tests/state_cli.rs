@@ -143,14 +143,14 @@ fn a_run_with_the_hunt_leaves_the_timeline_and_one_file_and_the_table_comes_out_
     assert!(with_table.contains("/srv/touched"));
 
     // the timeline written again without the hunt: the table of before is not kept on
-    done(&["-q", "-f", s(&body), "-o", s(&csv)]);
+    done(&["-q", "-f", s(&body), "-o", s(&csv), "--overwrite"]);
     let said = refused(&["--state", s(&csv), "--state-part", "hunt-table"], 1, "ERR_STATE_PART_17005");
     assert!(said.contains("no hunt table"), "{said}");
     assert_eq!(names(&d), ["SRV01.allymacb", "SRV01.csv"]);
     assert!(json(&d.join("SRV01.allymacb")).get("hunt").is_none());
 
     // a timeline changed after its table was kept: the table is not handed out as if it were of it
-    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--overwrite"]);
     let mut text = std::fs::read_to_string(&csv).unwrap();
     let last = text.lines().last().unwrap().to_string();
     text.push_str(&last);
@@ -558,7 +558,7 @@ fn files_of_earlier_builds_next_to_a_timeline_outside_a_case_are_not_looked_at()
     assert!(said.contains("1 saved filter(s): mine") && !said.contains("of before") && !said.contains("hunt.csv"), "{said}");
     // a run that writes the timeline again keeps its table in the one file, and still
     // leaves the others alone (the side file is written only when it is named)
-    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--overwrite"]);
     assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
     for (path, bytes) in &before {
         if others.contains(path) {
@@ -597,7 +597,7 @@ fn files_of_earlier_builds_next_to_a_timeline_of_a_case_are_not_looked_at() {
     assert_eq!(json(&case.join("case.agentc00pr"))["timelines"][SLOT]["allymacb"], serde_json::json!({"timeline": "SRV01.allymacb.csv", "filters": [{"name": "mine", "filter": "path:touched"}]}));
     refused(&["--state", s(&csv), "--state-part", "hunt-table"], 1, "ERR_STATE_PART_17005");
     // a run that writes the timeline again keeps its table in the cache of the case
-    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv)]);
+    done(&["-q", "-f", s(&body), "--investigation-from", FROM, "-o", s(&csv), "--overwrite"]);
     assert_eq!(out(&done(&["--state", s(&csv), "--state-part", "hunt-table"])), table);
     assert_eq!(names(&case), ["cache", "case.agentc00pr", "case.json", "processed"]);
     let after = snapshot(&tool);

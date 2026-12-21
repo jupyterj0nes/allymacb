@@ -25,6 +25,10 @@ pub struct Cli {
     #[arg(short = 'o', long = "output")]
     pub output: Option<PathBuf>,
 
+    /// Replace the file of -o or --hunt-out when it is already there. Without it allymacb ends before reading any evidence, with E9003 and exit code 1, and writes nothing, so a timeline that already holds verdicts and notes is never written over by mistake. Even with it, an output that is one of the evidence files read (-f, -u, or a file inside a -d folder) ends with E9002, and two outputs that are one file however they are written (a.csv and ./a.csv, a link and what it points at) with E9004
+    #[arg(long = "overwrite")]
+    pub overwrite: bool,
+
     /// Drive letter for Windows paths (default: 'C')
     #[arg(short = 'm', long = "drive", default_value = "C")]
     pub drive: char,

@@ -111,6 +111,9 @@ Anything skipped is reported: unreadable images, corrupt archives, rejected body
 | E8001 | `ERR_TIMESTAMP_RANGE_8001` | Timestamp outside the supported range |
 | E8002 | `ERR_FILETIME_INVALID_8002` | FILETIME is zero, negative or before 1601 |
 | E9001 | `ERR_CSV_EXPORT_9001` | CSV could not be created or flushed |
+| E9002 | `ERR_OUTPUT_IS_EVIDENCE_9002` | `-o` or `--hunt-out` is one of the evidence files read (`-f`, `-u`), written any way (`./MFT`, a link, a hard link), or a file already inside a `-d` folder. Nothing is read or written, with or without `--overwrite`; exit code 1 |
+| E9003 | `ERR_OUTPUT_EXISTS_9003` | `-o` or `--hunt-out` is already there and `--overwrite` was not given. Nothing is read or written; exit code 1 |
+| E9004 | `ERR_OUTPUTS_COLLIDE_9004` | `-o` and `--hunt-out` are one file, however they are written (`a.csv` and `./a.csv`). Nothing is read or written; exit code 1 |
 | E10001 | `ERR_EVIDENCE_UNRECOGNIZED_10001` | Input is not a recognised evidence type |
 | E10002 | `ERR_EVIDENCE_NOTHING_PARSED_10002` | No source could be parsed |
 

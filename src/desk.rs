@@ -163,6 +163,7 @@ fn evidence_options(cli: &Cli) -> Vec<&'static str> {
     add(!cli.directories.is_empty(), "-d");
     add(cli.usn.is_some(), "-u");
     add(cli.output.is_some(), "-o");
+    add(cli.overwrite, "--overwrite");
     add(cli.resident.is_some(), "--resident");
     add(cli.resident_report.is_some(), "--resident-report");
     add(cli.carve, "--carve");

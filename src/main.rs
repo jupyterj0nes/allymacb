@@ -266,6 +266,22 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_USAGE);
     }
 
+    // Before any evidence is read: no output is a file of evidence, two outputs are never
+    // one file, and a file already there is replaced only with --overwrite.
+    let mut outputs: Vec<(&str, &std::path::Path)> = Vec::new();
+    if let Some(o) = &args.output {
+        outputs.push(("-o", o));
+    }
+    if let Some(h) = &args.hunt_out {
+        outputs.push(("--hunt-out", h));
+    }
+    let evidence_files: Vec<&std::path::Path> = args.files.iter().map(|p| p.as_path()).chain(args.usn.as_deref()).collect();
+    let evidence_folders: Vec<&std::path::Path> = args.directories.iter().map(|p| p.as_path()).collect();
+    if let Err(e) = timeline::check_outputs(&outputs, &evidence_files, &evidence_folders, args.overwrite) {
+        eprintln!("[!] {}", e);
+        return ExitCode::from(EXIT_USAGE);
+    }
+
     let mft_options = MftParseOptions {
         include_file_name_timestamps: args.include_file_name,
         resident_dir: args.resident.clone(),

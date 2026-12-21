@@ -53,6 +53,9 @@ pub enum ErrorCode {
 
     // Export & Formatting (E9xxx)
     CsvExportFailed = 9001,
+    OutputIsEvidence = 9002,
+    OutputExists = 9003,
+    OutputsCollide = 9004,
 
     // Evidence ingestion (E10xxx)
     EvidenceUnrecognized = 10001,
@@ -184,6 +187,9 @@ impl ErrorCode {
             ErrorCode::TimestampOutOfRange => "ERR_TIMESTAMP_RANGE_8001",
             ErrorCode::FiletimeInvalid => "ERR_FILETIME_INVALID_8002",
             ErrorCode::CsvExportFailed => "ERR_CSV_EXPORT_9001",
+            ErrorCode::OutputIsEvidence => "ERR_OUTPUT_IS_EVIDENCE_9002",
+            ErrorCode::OutputExists => "ERR_OUTPUT_EXISTS_9003",
+            ErrorCode::OutputsCollide => "ERR_OUTPUTS_COLLIDE_9004",
             ErrorCode::EvidenceUnrecognized => "ERR_EVIDENCE_UNRECOGNIZED_10001",
             ErrorCode::EvidenceNothingParsed => "ERR_EVIDENCE_NOTHING_PARSED_10002",
             ErrorCode::TableNotFound => "ERR_TABLE_NOT_FOUND_11001",

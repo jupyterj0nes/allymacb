@@ -203,3 +203,38 @@ fn archive_without_artifacts_uses_archive_mtimes_only_and_no_temp_root_rows() {
     assert!(rows.iter().any(|r| r.starts_with("2001-09-09T01:46:40Z")), "mtime comes from the zip entry: {:?}", rows);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `-o` over the evidence file it reads (written any way) never writes: the evidence stays
+/// byte for byte, E9002, exit code 1, `--overwrite` or not. A timeline already there is
+/// replaced only with `--overwrite` (E9003), and `-o` and `--hunt-out` naming one file is
+/// E9004, before anything is read.
+#[test]
+fn an_output_never_writes_over_the_evidence_or_an_earlier_timeline() {
+    let d = scratch("outputs_guard");
+    let body = d.join("body.txt");
+    let evidence = b"0|/etc/passwd|1|-rw-r--r--|0|0|10|1700000000|1700000000|1700000000|1700000000\n";
+    std::fs::write(&body, evidence).unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_allymacb")).current_dir(&d).args(args).output().unwrap();
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).to_string();
+
+    for args in [&["-q", "-f", "body.txt", "-o", "body.txt"][..], &["-q", "-f", "body.txt", "-o", "./body.txt", "--overwrite"]] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(said(&o).contains("ERR_OUTPUT_IS_EVIDENCE_9002"), "{}", said(&o));
+        assert_eq!(std::fs::read(&body).unwrap(), evidence, "the evidence is untouched");
+    }
+
+    assert_eq!(run(&["-q", "-f", "body.txt", "-o", "t.csv"]).status.code(), Some(0));
+    std::fs::write(d.join("t.csv"), b"verdicts typed in").unwrap();
+    let o = run(&["-q", "-f", "body.txt", "-o", "t.csv"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(said(&o).contains("ERR_OUTPUT_EXISTS_9003"), "{}", said(&o));
+    assert_eq!(std::fs::read(d.join("t.csv")).unwrap(), b"verdicts typed in");
+    assert_eq!(run(&["-q", "-f", "body.txt", "-o", "t.csv", "--overwrite"]).status.code(), Some(0));
+    assert!(std::fs::read_to_string(d.join("t.csv")).unwrap().starts_with("time_created,"));
+
+    let o = run(&["-q", "-f", "body.txt", "--investigation-from", "2023-01-01", "-o", "a.csv", "--hunt-out", "./a.csv"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(said(&o).contains("ERR_OUTPUTS_COLLIDE_9004"), "{}", said(&o));
+    assert!(!d.join("a.csv").exists(), "nothing written");
+}
